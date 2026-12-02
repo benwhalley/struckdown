@@ -157,6 +157,15 @@ def build_slot_info_map(body_template: str) -> Dict[str, PromptPart]:
     return {key: part for segment in parsed_segments for key, part in segment.items() if key}
 
 
+def slot_call_kwargs(slot_info: PromptPart, extra_kwargs: Optional[dict]) -> dict:
+    """The settings one slot's model call is made with.
+
+    The slot's own options beat the caller's ``extra_kwargs``. The type's built-in defaults
+    (``ResponseModel.llm_config``) fill in later, in ``llm._merge_llm_config_defaults``.
+    """
+    return {**(extra_kwargs or {}), **(slot_info.llm_kwargs or {})}
+
+
 def render_template(
     template_str: str,
     context: Dict[str, Any],
@@ -305,10 +314,7 @@ async def _process_together_group(
         else:
             # Call LLM
             logger.debug(f"Together: STARTING LLM call for {slot_key}")
-            # merge per-slot overrides (temperature, thinking, model, etc.)
-            call_kwargs = dict(extra_kwargs) if extra_kwargs else {}
-            if slot_info.llm_kwargs:
-                call_kwargs.update(slot_info.llm_kwargs)
+            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
             slot_llm, slot_creds = resolve_slot_model(slot_info, llm, credentials)
             with slot_context(slot_key, slot_llm.model_ref):
                 async with aheld_usage():
@@ -649,7 +655,7 @@ async def process_segment_with_delta_incremental(
         from .llm import structured_chat_async
         from .routing import resolve_slot_model
 
-        call_kwargs = {**(extra_kwargs or {}), **(slot_info.llm_kwargs or {})}
+        call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
         slot_llm, slot_creds = resolve_slot_model(slot_info, llm, credentials)
         if slot_llm.model_ref is not None:
             # this task runs in its own copy of the context
@@ -865,9 +871,7 @@ async def process_segment_with_delta_incremental(
             def _on_tool_event(kind, payload):
                 queue.put_nowait(("event", (kind, payload)))
 
-            call_kwargs = dict(extra_kwargs) if extra_kwargs else {}
-            if slot_info.llm_kwargs:
-                call_kwargs.update(slot_info.llm_kwargs)
+            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
 
             category = classify_slot(slot_info.action_type, return_type)
             should_stream = stream and category == SlotCategory.FREE_TEXT
@@ -962,11 +966,7 @@ async def process_segment_with_delta_incremental(
         else:
             # Classify slot for streaming and token efficiency
             category = classify_slot(slot_info.action_type, return_type)
-            call_kwargs = dict(extra_kwargs) if extra_kwargs else {}
-
-            # merge per-slot LLM overrides (temperature, thinking, model, etc.)
-            if slot_info.llm_kwargs:
-                call_kwargs.update(slot_info.llm_kwargs)
+            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
 
             should_stream = (
                 stream
