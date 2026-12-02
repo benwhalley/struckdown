@@ -14,6 +14,7 @@ except ImportError:
 
 import logging
 import warnings
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import (Any, AsyncGenerator, Callable, Dict, Generator, List, Optional,
@@ -84,6 +85,7 @@ from .audio_probe import (AudioValidation, probe_audio_duration,
                           validate_audio_for_transcription)
 from .extract import (ExtractionError, extract_rows, extract_text,
                       is_spreadsheet, is_supported)
+from .frontmatter import Frontmatter, split_frontmatter
 try:
     from pydantic_ai.models import parse_model_id
 except ImportError:
@@ -154,6 +156,36 @@ def _resolve_spec_kwargs(
     return model, credentials
 
 
+@dataclass(frozen=True)
+class Compiled:
+    """A template after the compile-time steps, before anything is rendered."""
+
+    frontmatter: Frontmatter
+    segments: list[tuple]  # (segment text, checkpoint name), as split_by_checkpoint gives
+    output_keys: list[str] | None = None
+    context_defaults: dict[str, Any] = field(default_factory=dict)
+
+
+def _compile(
+    template: str, template_path: Path | None, include_paths: list[Path] | None
+) -> Compiled:
+    """The compile-time steps both run paths share: resolve includes, split by checkpoint."""
+    search_paths = [template_path.parent] if template_path else []
+    if include_paths:
+        search_paths.extend(include_paths)
+    search_paths = [p for p in search_paths if p.exists() and p.is_dir()]
+
+    resolved = resolve_includes(
+        template, template_path.parent if template_path else None, search_paths
+    )
+    segments = split_by_checkpoint(resolved)
+    logger.debug(f"Split into {len(segments)} raw segments")
+    return Compiled(
+        frontmatter=Frontmatter(meta={}, body=template, body_line_offset=0),
+        segments=segments,
+    )
+
+
 def _earlier_blocks(segment_data, batch, seg_idx, key, context) -> List[str]:
     """Rendered `key` blocks (system or header) of batch segments before `seg_idx`."""
     return [
@@ -209,20 +241,8 @@ async def _complete_single_run(
 
     logger.debug(f"\n\n{LC.ORANGE}Chatter Prompt: {multipart_prompt}{LC.RESET}\n\n")
 
-    # Configure search paths for includes
-    search_paths = [template_path.parent] if template_path else []
-    if include_paths:
-        search_paths.extend(include_paths)
-    search_paths = [p for p in search_paths if p.exists() and p.is_dir()]
-
-    # COMPILE TIME: Resolve <include> tags
-    resolved_template = resolve_includes(
-        multipart_prompt, template_path.parent if template_path else None, search_paths
-    )
-
-    # COMPILE TIME: Split by <checkpoint> tags
-    raw_segments = split_by_checkpoint(resolved_template)
-    logger.debug(f"Split into {len(raw_segments)} raw segments")
+    compiled = _compile(multipart_prompt, template_path, include_paths)
+    raw_segments = compiled.segments
 
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
     final = StruckdownResult()
@@ -806,20 +826,8 @@ async def complete_incremental_async(
         f"\n\n{LC.ORANGE}Chatter Incremental Prompt: {multipart_prompt}{LC.RESET}\n\n"
     )
 
-    # Configure search paths for includes
-    search_paths = [template_path.parent] if template_path else []
-    if include_paths:
-        search_paths.extend(include_paths)
-    search_paths = [p for p in search_paths if p.exists() and p.is_dir()]
-
-    # COMPILE TIME: Resolve <include> tags
-    resolved_template = resolve_includes(
-        multipart_prompt, template_path.parent if template_path else None, search_paths
-    )
-
-    # COMPILE TIME: Split by <checkpoint> tags
-    raw_segments = split_by_checkpoint(resolved_template)
-    logger.debug(f"Split into {len(raw_segments)} raw segments")
+    compiled = _compile(multipart_prompt, template_path, include_paths)
+    raw_segments = compiled.segments
 
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
     all_results = StruckdownResult()
@@ -1348,6 +1356,8 @@ __all__ = [
     "parse_options",
     "validate_number_constraints",
     # Template introspection
+    "Frontmatter",
+    "split_frontmatter",
     "SlotInfo",
     "extract_slots",
     "format_parse_error",
