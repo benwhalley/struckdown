@@ -1,0 +1,5 @@
+<include src="fm_partial.sd"/>
+
+How good is it? [[pick:grade|good,fair,poor]]
+
+Why? [[reason]]

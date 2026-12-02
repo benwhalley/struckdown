@@ -623,6 +623,9 @@ class MindframeTransformer(Transformer):
         self.together_group_stack = []  # stack of active group IDs
         self.together_group_counter = 0  # counter for generating unique group IDs
 
+        # lines removed above the parsed text (frontmatter), so line numbers match the file
+        self.line_offset = 0
+
     def _flush_section(self):
         """Flush current section and clear locals"""
         if self.current_parts:
@@ -648,7 +651,7 @@ class MindframeTransformer(Transformer):
         """
         for item in items:
             if hasattr(item, "line"):
-                return item.line
+                return item.line + self.line_offset
         return 0
 
     # -------------------------------------------------------------------------
@@ -1616,12 +1619,14 @@ def _get_cached_lark():
     return _cached_lark
 
 
-def parser_with_state(initial_globals=None):
+def parser_with_state(initial_globals=None, line_offset: int = 0):
     """Create parser with state tracking for system message globals.
 
     Args:
         initial_globals: Optional list of global system message strings to start with.
             Used when parsing checkpoint segments to maintain globals across segments.
+        line_offset: Lines removed above the text being parsed (a frontmatter block), added
+            to every line number the parse reports.
 
     Returns:
         Tuple of (CachedParserWrapper, MindframeTransformer instance).
@@ -1629,6 +1634,7 @@ def parser_with_state(initial_globals=None):
         The transformer can be inspected after parsing to get the final globals state.
     """
     transformer = MindframeTransformer()
+    transformer.line_offset = line_offset
     if initial_globals is not None:
         transformer.globals = list(initial_globals)  # Copy to avoid mutation
 
@@ -1637,9 +1643,14 @@ def parser_with_state(initial_globals=None):
     # Return a wrapper that combines cached parser with fresh transformer
     class CachedParserWrapper:
         def parse(self, text):
-            from lark.exceptions import VisitError
+            from lark.exceptions import UnexpectedInput, VisitError
 
-            tree = lark.parse(text)
+            try:
+                tree = lark.parse(text)
+            except UnexpectedInput as e:
+                # report the line in the file, not in the text after its frontmatter
+                e.line += line_offset if e.line > 0 else 0
+                raise
             try:
                 return transformer.transform(tree)
             except VisitError as e:
@@ -1663,7 +1674,8 @@ def resolve_includes(
     """Resolve <include src="path"/> tags at compile time.
 
     Recursively inlines included file contents. This happens BEFORE Jinja2 rendering,
-    allowing included files to contain Jinja2 syntax that will be evaluated later.
+    allowing included files to contain Jinja2 syntax that will be evaluated later. An included
+    file's frontmatter is removed before it is inlined.
 
     Args:
         template_text: Raw template text with potential <include> tags
@@ -1689,7 +1701,10 @@ def resolve_includes(
         for search_path in search_paths:
             full_path = search_path / rel_path
             if full_path.exists():
-                content = full_path.read_text(encoding="utf-8")
+                from .frontmatter import split_frontmatter
+
+                # an included file's frontmatter is not part of the including template
+                content = split_frontmatter(full_path.read_text(encoding="utf-8")).body
                 # Recursively resolve includes in the included file
                 return resolve_includes(content, full_path.parent, search_paths)
 
@@ -1849,7 +1864,7 @@ class TemplateSyntaxError(ValueError):
     """The template is not valid Jinja, so it can never render."""
 
 
-def validate_jinja_syntax(syntax: str) -> None:
+def validate_jinja_syntax(syntax: str, line_offset: int = 0) -> None:
     """Raise if the template is not parseable Jinja.
 
     Templates are rendered per segment, deep inside processing, where every
@@ -1874,7 +1889,7 @@ def validate_jinja_syntax(syntax: str) -> None:
                 " {% comment %} tag does not exist here."
             )
         raise TemplateSyntaxError(
-            f"Template is not valid Jinja (line {exc.lineno}): {exc.message}{hint}"
+            f"Template is not valid Jinja (line {exc.lineno + line_offset}): {exc.message}{hint}"
         ) from None
 
 
@@ -1884,11 +1899,25 @@ def parse_syntax(syntax):
     A slot with Jinja in its options, as in ``[[pick:x|{{ choices }}]]``, is parsed
     as ``complete()`` parses it before rendering: its options are the single
     placeholder ``DYNAMIC_TOKEN``, since the real ones exist only once rendered.
+
+    Frontmatter is split off first (leniently: see ``split_frontmatter``). Line numbers, in
+    the parse and in its errors, are counted in ``syntax`` as given.
     """
-    validate_jinja_syntax(syntax)
-    masked, _ = mask_slot_jinja(syntax)
+    from .frontmatter import split_frontmatter
+
+    fm = split_frontmatter(syntax)
+    validate_jinja_syntax(fm.body, fm.body_line_offset)
+    masked, _ = mask_slot_jinja(fm.body)
     preprocessed = _add_default_completion_if_needed(masked)
-    return parser().parse(preprocessed.strip())
+    text = preprocessed.strip()
+    # without frontmatter, numbering is left as it always was
+    offset = fm.body_line_offset and fm.body_line_offset + _leading_lines(preprocessed)
+    return parser_with_state(line_offset=offset)[0].parse(text)
+
+
+def _leading_lines(text: str) -> int:
+    """Lines lost when ``text`` is stripped of leading whitespace."""
+    return text[: len(text) - len(text.lstrip())].count("\n")
 
 
 def get_slot_names(syntax):
@@ -1897,8 +1926,12 @@ def get_slot_names(syntax):
     return {key for segment in parsed for key in segment.keys()}
 
 
-def format_parse_error(error_str: str, template_text: str) -> str:
-    """Convert technical Lark parsing errors into user-friendly messages."""
+def format_parse_error(error_str: str, template_text: str, line_offset: int = 0) -> str:
+    """Convert technical Lark parsing errors into user-friendly messages.
+
+    ``line_offset`` is for an error raised on a template body whose frontmatter was removed:
+    lines are looked up in ``template_text`` (the body) and shown as lines of the file.
+    """
     line_match = re.search(r"line (\d+)", error_str)
     col_match = re.search(r"column (\d+)", error_str)
 
@@ -1910,9 +1943,10 @@ def format_parse_error(error_str: str, template_text: str) -> str:
         lines = template_text.split("\n")
         if line_num <= len(lines):
             problematic_line = lines[line_num - 1]
-            context = f"\n\nLine {line_num}: {problematic_line}"
+            shown = line_num + line_offset
+            context = f"\n\nLine {shown}: {problematic_line}"
             if col_num:
-                pointer = " " * (len(f"Line {line_num}: ") + col_num - 1) + "^"
+                pointer = " " * (len(f"Line {shown}: ") + col_num - 1) + "^"
                 context += f"\n{pointer}"
 
     if "[[" in template_text and template_text.strip().endswith("]]"):
@@ -1952,8 +1986,11 @@ def extract_placeholders(template_text):
             for key, prompt_part in section.items():
                 completion_keys.add(key)
 
+        from .frontmatter import split_frontmatter
+
         all_placeholders = []
-        matches = re.findall(r"\{\{([^}]+)\}\}", template_text)
+        body = split_frontmatter(template_text).body
+        matches = re.findall(r"\{\{([^}]+)\}\}", body)
         for match in matches:
             if match not in all_placeholders:
                 all_placeholders.append(match)
@@ -1971,8 +2008,11 @@ def extract_placeholders(template_text):
 def extract_template_tags(template_text):
     """Extract template tag names that need user input for simulation"""
     try:
+        from .frontmatter import split_frontmatter
+
         parse_syntax(template_text)
-        matches = re.findall(r"\{%\s*(\w+)(?:\s.*?)?\s*%\}", template_text)
+        body = split_frontmatter(template_text).body
+        matches = re.findall(r"\{%\s*(\w+)(?:\s.*?)?\s*%\}", body)
         m = [m for m in matches]
         if len(set(m)) < len(m):
             m = [f"{j}_{i}" for i, j in enumerate(m)]

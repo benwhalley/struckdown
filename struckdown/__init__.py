@@ -169,21 +169,22 @@ class Compiled:
 def _compile(
     template: str, template_path: Path | None, include_paths: list[Path] | None
 ) -> Compiled:
-    """The compile-time steps both run paths share: resolve includes, split by checkpoint."""
+    """The compile-time steps both run paths share.
+
+    Split off the frontmatter (leniently), resolve includes in the body, split by checkpoint.
+    """
+    frontmatter = split_frontmatter(template)
     search_paths = [template_path.parent] if template_path else []
     if include_paths:
         search_paths.extend(include_paths)
     search_paths = [p for p in search_paths if p.exists() and p.is_dir()]
 
     resolved = resolve_includes(
-        template, template_path.parent if template_path else None, search_paths
+        frontmatter.body, template_path.parent if template_path else None, search_paths
     )
     segments = split_by_checkpoint(resolved)
     logger.debug(f"Split into {len(segments)} raw segments")
-    return Compiled(
-        frontmatter=Frontmatter(meta={}, body=template, body_line_offset=0),
-        segments=segments,
-    )
+    return Compiled(frontmatter=frontmatter, segments=segments)
 
 
 def _earlier_blocks(segment_data, batch, seg_idx, key, context) -> List[str]:

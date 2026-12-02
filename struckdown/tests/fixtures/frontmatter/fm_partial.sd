@@ -1,0 +1,11 @@
+---
+name: partial
+thinking: high
+excludes: [nothing]
+context:
+  course: PSYC999
+assesses: quality
+---
+<system>You mark essays for {{course}}.</system>
+
+<include src="fm_nested.sd"/>

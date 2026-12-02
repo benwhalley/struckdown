@@ -108,10 +108,21 @@ def _resolve_template_includes(prompt_file: Path) -> str:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     from struckdown import SilentUndefined
+    from struckdown.frontmatter import split_frontmatter
     from struckdown.parsing import DYNAMIC_TOKEN, mask_slot_jinja, resolve_includes
 
-    # Read template
+    class BodyLoader(FileSystemLoader):
+        """A {% include %}d file without its frontmatter."""
+
+        def get_source(self, environment, template):
+            source, filename, uptodate = super().get_source(environment, template)
+            return split_frontmatter(source).body, filename, uptodate
+
+    # Read template; its own frontmatter is kept as it is, so line numbers still match the file
     template_text = prompt_file.read_text()
+    frontmatter = split_frontmatter(template_text)
+    block = template_text[: len(template_text) - len(frontmatter.body)]
+    template_text = frontmatter.body
 
     # Configure search paths (same as complete)
     search_paths = [
@@ -133,14 +144,12 @@ def _resolve_template_includes(prompt_file: Path) -> str:
     # Then resolve Jinja2 {% include %} tags
     # NOTE: We don't use struckdown_finalize here because we're just expanding
     # includes, not substituting variables. The struckdown syntax must remain intact.
-    env = ImmutableSandboxedEnvironment(
-        undefined=SilentUndefined, loader=FileSystemLoader(search_paths)
-    )
+    env = ImmutableSandboxedEnvironment(undefined=SilentUndefined, loader=BodyLoader(search_paths))
     # rendering with an empty context blanks every {{ }}, which would leave a slot
     # with Jinja in its options as [[pick:x|]]; mask those options and restore them
     masked, dynamic = mask_slot_jinja(template_text)
     rendered = env.from_string(masked).render()
-    return reduce(
+    return block + reduce(
         lambda text, inner: text.replace(
             f"[[{inner.partition('|')[0]}|{DYNAMIC_TOKEN}]]", f"[[{inner}]]"
         ),
