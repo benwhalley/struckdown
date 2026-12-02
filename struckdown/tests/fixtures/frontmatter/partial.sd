@@ -1,0 +1,4 @@
+<system>You mark essays for {{course}}.</system>
+
+The essay:
+{{essay}}
