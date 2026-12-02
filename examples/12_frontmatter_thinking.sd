@@ -1,0 +1,13 @@
+---
+description: Provider check for frontmatter thinking on every slot type the Hub uses
+thinking: high
+---
+A student wrote: "Spaced repetition only works for vocabulary, not for understanding."
+
+Think through whether that is right. [[think:reasoning]]
+
+Is the claim correct? [[bool:correct]]
+
+Which best describes it? [[pick:kind|misconception,partial,correct]]
+
+Reply to the student in two sentences. [[reply]]
