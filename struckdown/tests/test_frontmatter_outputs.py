@@ -108,7 +108,10 @@ def test_meta_is_the_top_level_block_as_written():
 
 
 def test_later_segments_read_excluded_slots():
-    text = "---\nexcludes: [animal]\n---\nName one [[animal]]\n\n<checkpoint>\n\nAbout {{animal}} [[desc]]"
+    text = (
+        "---\nexcludes: [animal]\n---\nName one [[animal]]\n\n<checkpoint>\n\n"
+        "About {{animal}} [[desc]]"
+    )
     result, sink = complete(text)
     assert list(result.outputs) == ["desc"]
     assert any("About OWLS" in json.dumps(call["messages"]) for call in sink)
