@@ -33,16 +33,9 @@ from typing import Any, Optional, Union
 
 logger = logging.getLogger(__name__)
 
-# What struckdown's ``thinking=`` accepts, mapped to a pydantic-ai
-# ThinkingLevel (bool | ThinkingEffort). Levels pass through untouched.
-_ALIASES = {
-    "off": False,
-    "false": False,
-    "no": False,
-    "on": True,
-    "true": True,
-    "yes": True,
-}
+# What struckdown's ``thinking=`` accepts, from a slot option, frontmatter or a caller's
+# extra_kwargs. ``False`` is also accepted and means ``off``.
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh")
 
 # Values that mean "as little reasoning as possible", cheapest first. Which
 # of them a model accepts is what gets negotiated.
@@ -79,14 +72,31 @@ _lock = threading.Lock()
 _loaded = False
 
 
+def validate_thinking(value) -> str | None:
+    """A ``thinking`` value as one of ``THINKING_LEVELS``, or None.
+
+    ``None`` means "say nothing", leaving the model's own default alone, and ``False`` means
+    ``off``. Anything else -- ``True``, ``"on"``, ``"High"``, a number -- raises ValueError.
+    Values are matched exactly: no trimming, no case folding.
+    """
+    if value is None:
+        return None
+    if value is False:
+        return "off"
+    if isinstance(value, str) and value in THINKING_LEVELS:
+        return value
+    # worded as LLMConfig always has been
+    raise ValueError(f"thinking must be one of {THINKING_LEVELS}, got '{value}'")
+
+
 def resolve_thinking(value) -> Optional[Union[bool, str]]:
     """struckdown's ``thinking=`` value as a pydantic-ai ThinkingLevel.
 
-    ``None`` means "say nothing", leaving the model's own default alone.
+    ``None`` means "say nothing", leaving the model's own default alone; ``off`` (or
+    ``False``) is pydantic-ai's ``False``; a level passes through. Validated first.
     """
-    if value is None or isinstance(value, bool):
-        return value
-    return _ALIASES.get(str(value).strip().lower(), value)
+    level = validate_thinking(value)
+    return False if level == "off" else level
 
 
 def _cache_path():

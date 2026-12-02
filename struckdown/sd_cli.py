@@ -158,6 +158,16 @@ def _resolve_template_includes(prompt_file: Path) -> str:
     )
 
 
+def _thinking_option(value: str) -> str:
+    """``--thinking``: one of the six levels, or exit with an error."""
+    from .reasoning import THINKING_LEVELS
+
+    if value not in THINKING_LEVELS:
+        typer.echo(f"Error: --thinking must be one of {', '.join(THINKING_LEVELS)}", err=True)
+        raise typer.Exit(1)
+    return value
+
+
 def auto_prepend_input(prompt: str) -> str:
     """
     Auto-prepend {{input}} to the prompt if no template variables are referenced.
@@ -603,7 +613,7 @@ def chat(
     thinking: Optional[str] = typer.Option(
         None,
         "--thinking",
-        help="Thinking/reasoning mode: on, off, minimal, low, medium, high, xhigh",
+        help="Thinking/reasoning level: off, minimal, low, medium, high, xhigh",
     ),
     no_stream: bool = typer.Option(
         False,
@@ -723,19 +733,7 @@ def chat(
     if seed is not None:
         extra_kwargs["seed"] = seed
     if thinking is not None:
-        val = thinking.lower().strip()
-        if val in ("on", "true", "yes"):
-            extra_kwargs["thinking"] = True
-        elif val in ("off", "false", "no"):
-            extra_kwargs["thinking"] = False
-        elif val in ("minimal", "low", "medium", "high", "xhigh"):
-            extra_kwargs["thinking"] = val
-        else:
-            typer.echo(
-                "Error: --thinking must be on, off, minimal, low, medium, high, or xhigh",
-                err=True,
-            )
-            raise typer.Exit(1)
+        extra_kwargs["thinking"] = _thinking_option(thinking)
 
     # build context from source file/URL and context variables
     context = {}

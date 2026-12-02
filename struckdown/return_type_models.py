@@ -5,13 +5,12 @@ from typing import (Annotated, Any, ClassVar, Dict, List, Literal, Optional, Typ
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 
+from .reasoning import THINKING_LEVELS, validate_thinking  # noqa: F401 (re-exported)
 from .response_types import ResponseTypes
 from .validation import parse_options
 
 # Standard RTs for template syntax
 
-
-THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh")
 
 
 class LLMConfig(BaseModel):
@@ -30,18 +29,14 @@ class LLMConfig(BaseModel):
     seed: Optional[int] = Field(default=None, ge=0)
     thinking: Optional[str] = Field(
         default=None,
-        description="Thinking/reasoning level: off, minimal, low, medium, high, xhigh. "
-        "None means provider default (struckdown does not interfere).",
+        description="Thinking/reasoning level: off, minimal, low, medium, high, xhigh "
+        "(false means off). None means provider default (struckdown does not interfere).",
     )
 
-    @field_validator("thinking")
+    @field_validator("thinking", mode="before")
     @classmethod
     def validate_thinking(cls, v):
-        if v is not None and v not in THINKING_LEVELS:
-            raise ValueError(
-                f"thinking must be one of {THINKING_LEVELS}, got '{v}'"
-            )
-        return v
+        return validate_thinking(v)
 
     model_config = ConfigDict(extra="forbid")
 

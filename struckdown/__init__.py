@@ -106,6 +106,7 @@ from .results import (StruckdownResult, CostSummary, SlotResult,
                       progress_tracking)
 from .return_type_models import (ACTION_LOOKUP, LLMConfig, SlotCategory,
                                 THINKING_LEVELS, classify_slot)
+from .reasoning import validate_thinking
 from .routing import check_frontmatter_models, set_active_registry
 from .segment_processor import (process_segment_with_delta,
                                 process_segment_with_delta_incremental)
@@ -213,6 +214,16 @@ def _flag_excluded(event, keys: list[str] | None):
     if keys is None or not isinstance(event, (SlotCompleted, SlotStreamStart)):
         return event
     return event.model_copy(update={"excluded": event.slot_key not in keys})
+
+
+def _check_caller_settings(extra_kwargs: dict | None) -> None:
+    """Validate the caller's settings before anything compiles or runs.
+
+    ``thinking`` follows one rule wherever it comes from (see ``reasoning.validate_thinking``),
+    whatever ``strict_params`` says.
+    """
+    if extra_kwargs and "thinking" in extra_kwargs:
+        validate_thinking(extra_kwargs["thinking"])
 
 
 def _earlier_blocks(segment_data, batch, seg_idx, key, context) -> List[str]:
@@ -568,6 +579,7 @@ async def complete_async(
     """
     if isinstance(context, list):
         raise TypeError("complete() takes one context dict; use complete_batch() for a list")
+    _check_caller_settings(extra_kwargs)
     model, credentials = _resolve_spec_kwargs(model, credentials, spec, registry)
     return await _complete_single_async(
         multipart_prompt=multipart_prompt,
@@ -692,6 +704,7 @@ async def complete_batch_async(
 
     Other arguments are as for complete_async().
     """
+    _check_caller_settings(extra_kwargs)
     model, credentials = _resolve_spec_kwargs(model, credentials, spec, registry)
     sem = anyio.Semaphore(max_concurrent) if max_concurrent else get_llm_semaphore()
     results: List[Union[StruckdownResult, Exception]] = [None] * len(contexts)
@@ -843,6 +856,7 @@ async def complete_incremental_async(
         - ProcessingComplete: final event with aggregated StruckdownResult
         - ProcessingError: if an error occurs (includes partial results)
     """
+    _check_caller_settings(extra_kwargs)
     new_image_scope(image_max_side, max_images, image_detail)
     import asyncio
 
@@ -1260,6 +1274,7 @@ def complete_incremental(
     Streaming is disabled by default since it provides no benefit
     when events are collected synchronously.
     """
+    _check_caller_settings(extra_kwargs)
     model, credentials = _resolve_spec_kwargs(model, credentials, spec, registry)
 
     if model is None:
