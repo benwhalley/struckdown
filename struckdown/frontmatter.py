@@ -1,0 +1,173 @@
+"""YAML frontmatter for struckdown templates.
+
+A template may open with a YAML block between two ``---`` lines. It is removed before Lark or
+Jinja see the text: struckdown reads a few keys from it (see ``STRUCKDOWN_KEYS``) and passes the
+rest through for the host. See ``docs/reference/frontmatter.md``.
+"""
+
+import difflib
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+import yaml
+from yaml.constructor import ConstructorError
+
+from .parsing import TemplateSyntaxError
+
+logger = logging.getLogger(__name__)
+
+BOM = "﻿"
+OPENING = "---"
+CLOSING = ("---", "...")
+
+OUTPUT_KEYS = ("returns", "excludes")
+DEFAULT_KEYS = ("thinking", "model", "temperature", "max_tokens", "seed", "mode")
+STRUCKDOWN_KEYS = (*OUTPUT_KEYS, *DEFAULT_KEYS, "context")
+RESERVED_KEYS = ("name", "description", "version")
+
+
+# --- the loader --------------------------------------------------------------------------
+
+_BOOL = "tag:yaml.org,2002:bool"
+_TIMESTAMP = "tag:yaml.org,2002:timestamp"
+_MERGE = "tag:yaml.org,2002:merge"
+
+
+class DuplicateKeyError(ConstructorError):
+    """A mapping in the frontmatter names the same key twice."""
+
+
+class FrontmatterLoader(yaml.SafeLoader):
+    """SafeLoader with YAML 1.2 booleans, no dates, and no duplicate keys.
+
+    ``off``, ``on``, ``yes`` and ``no`` stay strings, so ``thinking: off`` and ``tone: no`` mean
+    what they say; ``2026-12-02`` stays a string, so ``meta`` survives a JSON round trip; and
+    a key given twice is an error rather than silently keeping the last.
+    """
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            seen: list = []  # a list, so an unhashable key reaches PyYAML's own error
+            for key_node, _ in node.value:
+                if key_node.tag == _MERGE:
+                    continue
+                key = self.construct_object(key_node, deep=True)
+                if key in seen:
+                    raise DuplicateKeyError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"found duplicate key {key!r}",
+                        key_node.start_mark,
+                    )
+                seen.append(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+# The resolver table is a class attribute shared by every loader: copy it before changing it,
+# or types/*.yaml would lose their dates and yes/no booleans too.
+FrontmatterLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag not in (_BOOL, _TIMESTAMP)]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+FrontmatterLoader.add_implicit_resolver(
+    _BOOL, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
+
+
+# --- splitting ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Frontmatter:
+    meta: dict[str, Any] = field(default_factory=dict)  # {} when absent
+    body: str = ""  # the template without the block
+    body_line_offset: int = 0  # lines removed, for error messages
+
+
+def _line(raw: str) -> str:
+    return raw.removesuffix("\r")
+
+
+def _yaml_problem(exc: yaml.YAMLError) -> str:
+    """A YAML error as one line, with its line number counted in the template file."""
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None) or str(exc)
+    where = f" (line {mark.line + 2})" if mark is not None else ""
+    return f"{problem}{where}"
+
+
+def _doubtful(text: str, reason: str, strict: bool) -> Frontmatter:
+    """A leading ``---`` that may just be a Markdown rule: leave the text, or raise."""
+    if strict:
+        raise TemplateSyntaxError(f"Frontmatter: {reason}")
+    logger.warning(f"Template starts with '---' but it isn't frontmatter ({reason}); sent as text")
+    return Frontmatter(meta={}, body=text, body_line_offset=0)
+
+
+def split_frontmatter(text: str, strict: bool = False) -> Frontmatter:
+    """Split a template's YAML frontmatter from its body.
+
+    Frontmatter is recognised only when the first line (after an optional BOM) is exactly
+    ``---``; it ends at the next line that is exactly ``---`` or ``...``. With none, ``meta``
+    is ``{}`` and ``body`` is ``text`` itself, untouched.
+
+    A block with no closing line, YAML that doesn't parse, or YAML that isn't a mapping may be a
+    Markdown rule: by default the text is left as it is and a warning logged; with
+    ``strict=True`` each raises ``TemplateSyntaxError``. A duplicate key raises either way.
+    """
+    absent = Frontmatter(meta={}, body=text, body_line_offset=0)
+    lines = text.removeprefix(BOM).split("\n")
+    if _line(lines[0]) != OPENING:
+        return absent
+
+    closing = next((i for i, raw in enumerate(lines[1:], 1) if _line(raw) in CLOSING), None)
+    if closing is None:
+        return _doubtful(text, "no closing '---' line", strict)
+
+    try:
+        meta = yaml.load("\n".join(lines[1:closing]), Loader=FrontmatterLoader)
+    except DuplicateKeyError as exc:
+        raise TemplateSyntaxError(f"Frontmatter: {_yaml_problem(exc)}") from None
+    except yaml.YAMLError as exc:
+        return _doubtful(text, f"invalid YAML: {_yaml_problem(exc)}", strict)
+
+    meta = {} if meta is None else meta
+    if not isinstance(meta, dict):
+        return _doubtful(text, f"YAML is a {type(meta).__name__}, not a mapping", strict)
+
+    warn_near_misses(meta)
+    return Frontmatter(
+        meta=meta, body="\n".join(lines[closing + 1 :]), body_line_offset=closing + 1
+    )
+
+
+# --- keys --------------------------------------------------------------------------------
+
+
+def near_misses(meta: dict) -> dict[str, str]:
+    """Keys struckdown doesn't read that look like a misspelling of one it does."""
+    known = (*STRUCKDOWN_KEYS, *RESERVED_KEYS)
+    return {
+        key: match[0]
+        for key in meta
+        if isinstance(key, str) and key not in known
+        for match in [difflib.get_close_matches(key, known, n=1, cutoff=0.8)]
+        if match
+    }
+
+
+def warn_near_misses(meta: dict) -> None:
+    for key, known in near_misses(meta).items():
+        logger.warning(f"Frontmatter: unknown key `{key}`: did you mean `{known}`?")
+
+
+def read_keys(meta: dict) -> list[str]:
+    """The keys in ``meta`` that struckdown reads."""
+    return [k for k in meta if k in STRUCKDOWN_KEYS]
+
+
+def passed_through(meta: dict) -> list[str]:
+    """The keys in ``meta`` left for the host."""
+    return [k for k in meta if k not in STRUCKDOWN_KEYS]

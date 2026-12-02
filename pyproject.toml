@@ -22,6 +22,7 @@ dependencies = [
     "tenacity>=8.2.0",
     "jinja2>=3.1.6",
     "lark>=1.2.2",
+    "pyyaml>=6",
     "pydantic>=2.11.7",
     "python-box>=7.3.2",
     "python-decouple>=3.8",

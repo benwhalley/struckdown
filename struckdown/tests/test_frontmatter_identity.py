@@ -45,3 +45,13 @@ def test_the_example_files_are_unchanged():
 def test_every_template_matches_the_baseline(replayed, part):
     changed = [key for key, entry in BASELINE.items() if replayed[key][part] != entry[part]]
     assert not changed, f"{len(changed)} templates changed their {part}: {changed[:10]}"
+
+
+def test_split_frontmatter_is_identity_on_the_corpus():
+    from struckdown.frontmatter import split_frontmatter
+
+    for key, entry in BASELINE.items():
+        fm = split_frontmatter(entry["text"])
+        assert fm.body is entry["text"], key
+        assert fm.meta == {}, key
+        assert fm.body_line_offset == 0, key
