@@ -85,7 +85,9 @@ from .audio_probe import (AudioValidation, probe_audio_duration,
                           validate_audio_for_transcription)
 from .extract import (ExtractionError, extract_rows, extract_text,
                       is_spreadsheet, is_supported)
-from .frontmatter import (Frontmatter, output_keys, split_frontmatter,
+from .frontmatter import (ContextDefault, Frontmatter,
+                          check_context_against_slots, context_of,
+                          output_keys, split_frontmatter,
                           validate_defaults_meta)
 try:
     from pydantic_ai.models import parse_model_id
@@ -99,7 +101,9 @@ from .parsing import (SlotInfo, _add_default_completion_if_needed,
                       extract_slot_variable_refs, extract_slots,
                       find_slots_with_positions,
                       format_parse_error, parser, parser_with_state,
-                      resolve_includes, split_by_checkpoint)
+                      resolve_includes,  # noqa: F401 (kept importable from struckdown)
+                      resolve_includes_with_context,
+                      split_by_checkpoint)
 from .response_types import ResponseTypes
 # Re-export from results module
 from .results import (StruckdownResult, CostSummary, SlotResult,
@@ -166,7 +170,15 @@ class Compiled:
     frontmatter: Frontmatter
     segments: list[tuple]  # (segment text, checkpoint name), as split_by_checkpoint gives
     output_keys: list[str] | None = None
-    context_defaults: dict[str, Any] = field(default_factory=dict)
+    # variable name -> ContextDefault (value, source file), from the template and its includes
+    context_defaults: dict[str, ContextDefault] = field(default_factory=dict)
+
+    def context(self, caller_context: dict[str, Any]) -> dict[str, Any]:
+        """The run's starting context: the caller's values over the template's defaults."""
+        if not self.context_defaults:
+            return caller_context.copy()  # as before frontmatter: a caller's Box stays a Box
+        defaults = {name: d.value for name, d in self.context_defaults.items()}
+        return {**defaults, **caller_context}
 
 
 def _compile(
@@ -177,28 +189,33 @@ def _compile(
     Split off the frontmatter (leniently), resolve includes in the body, split by checkpoint.
     """
     frontmatter = split_frontmatter(template)
+    meta = frontmatter.meta
     search_paths = [template_path.parent] if template_path else []
     if include_paths:
         search_paths.extend(include_paths)
     search_paths = [p for p in search_paths if p.exists() and p.is_dir()]
 
-    resolved = resolve_includes(
-        frontmatter.body, template_path.parent if template_path else None, search_paths
+    own = context_of(meta, str(template_path or "the template"))
+    resolved, from_includes = resolve_includes_with_context(
+        frontmatter.body,
+        template_path.parent if template_path else None,
+        search_paths,
+        frozenset(own),
     )
     segments = split_by_checkpoint(resolved)
     logger.debug(f"Split into {len(segments)} raw segments")
-    meta = frontmatter.meta
-    slot_names = (
-        list(dict.fromkeys(key for key, *_ in find_slots_with_positions(resolved)))
-        if meta
-        else []
-    )
-    if meta:
-        validate_defaults_meta(meta)
+    context_defaults = {**from_includes, **own}
+    if not (meta or context_defaults):
+        return Compiled(frontmatter=frontmatter, segments=segments)
+
+    slot_names = list(dict.fromkeys(key for key, *_ in find_slots_with_positions(resolved)))
+    validate_defaults_meta(meta)
+    check_context_against_slots(context_defaults, slot_names)
     return Compiled(
         frontmatter=frontmatter,
         segments=segments,
-        output_keys=output_keys(meta, slot_names) if meta else None,
+        output_keys=output_keys(meta, slot_names),
+        context_defaults=context_defaults,
     )
 
 
@@ -288,7 +305,7 @@ async def _complete_single_run(
 
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
     final = _new_result(compiled)
-    accumulated_context = context.copy()
+    accumulated_context = compiled.context(context)
 
     # Track global system messages (persist across checkpoints)
     accumulated_globals: List[str] = []
@@ -880,7 +897,7 @@ async def complete_incremental_async(
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
     all_results = _new_result(compiled)
     keys = compiled.output_keys
-    accumulated_context = context.copy()
+    accumulated_context = compiled.context(context)
     # slot_key -> segment_index for slots that have started streaming and not
     # yet completed; they are retracted if the run fails partway through.
     streaming_slots: Dict[str, int] = {}

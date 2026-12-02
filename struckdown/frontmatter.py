@@ -9,7 +9,7 @@ import difflib
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 from yaml.constructor import ConstructorError
@@ -359,3 +359,70 @@ def setting_defaults_for(meta: dict, slot_info) -> dict:
 def model_names(meta: dict) -> dict[str, str]:
     """The ``model`` defaults: ``{"all" | type name: model name}``."""
     return _defaults_table(meta).get("model", {})
+
+
+# --- context defaults ----------------------------------------------------------------------
+
+
+class ContextDefault(NamedTuple):
+    """A default value for a template variable, and the file that set it."""
+
+    value: Any
+    source: str
+
+
+def context_of(meta: dict, source: str) -> dict[str, ContextDefault]:
+    """The ``context`` defaults in one file's frontmatter, validated."""
+    context = meta.get("context")
+    if context is None:
+        return {}
+    if not isinstance(context, dict):
+        raise TemplateSyntaxError(
+            f"Frontmatter in {source}: `context` must be a mapping of variable names to "
+            f"values, got {type(context).__name__}"
+        )
+    bad = [k for k in context if not (isinstance(k, str) and k.isidentifier())]
+    if bad:
+        raise TemplateSyntaxError(
+            f"Frontmatter in {source}: `context` keys must be variable names, got "
+            f"{', '.join(map(repr, bad))}"
+        )
+    return {name: ContextDefault(value, source) for name, value in context.items()}
+
+
+def check_context_against_slots(defaults: dict[str, ContextDefault], slot_names) -> None:
+    clash = [n for n in defaults if n in slot_names]
+    if clash:
+        where = ", ".join(f"`{n}` (from {defaults[n].source})" for n in clash)
+        raise TemplateSyntaxError(
+            f"Frontmatter: `context` sets {where}, which "
+            f"{'is a slot' if len(clash) == 1 else 'are slots'} in the template; a slot's "
+            f"value comes from the model"
+        )
+
+
+def validate_context_meta(meta: dict, slot_names) -> None:
+    """Raise ``TemplateSyntaxError`` unless ``meta``'s ``context`` is usable."""
+    check_context_against_slots(context_of(meta, "the template"), slot_names)
+
+
+def merge_sibling_defaults(
+    found: list[dict[str, ContextDefault]], overridden
+) -> dict[str, ContextDefault]:
+    """The defaults of the files one file includes, merged.
+
+    Two of them disagreeing about a variable the including file doesn't set itself is an
+    error: the order of inclusion never decides.
+    """
+    merged: dict[str, ContextDefault] = {}
+    for defaults in found:
+        for name, default in defaults.items():
+            earlier = merged.setdefault(name, default)
+            if earlier.value != default.value and name not in overridden:
+                raise TemplateSyntaxError(
+                    f"Frontmatter: included files disagree about the default for `{name}`: "
+                    f"{earlier.source} sets {earlier.value!r}, {default.source} sets "
+                    f"{default.value!r}. Set `{name}` in the `context` of the file that "
+                    f"includes them."
+                )
+    return merged

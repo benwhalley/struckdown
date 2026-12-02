@@ -1685,6 +1685,25 @@ def resolve_includes(
     Returns:
         Template text with all <include> tags replaced by file contents
     """
+    return resolve_includes_with_context(template_text, base_path, search_paths)[0]
+
+
+def resolve_includes_with_context(
+    template_text: str,
+    base_path: Path | None = None,
+    search_paths: list | None = None,
+    overridden=frozenset(),
+) -> tuple:
+    """``resolve_includes``, also returning the ``context`` defaults the included files set.
+
+    Returns ``(text, defaults)``, where ``defaults`` maps a variable name to a
+    ``frontmatter.ContextDefault`` (value and source file). Nearer the top wins: a file's
+    defaults are its own ``context`` laid over those of the files it includes. Two included
+    files that disagree about a variable raise ``TemplateSyntaxError``, unless it is in
+    ``overridden`` (the variables the including text sets itself).
+    """
+    from .frontmatter import context_of, merge_sibling_defaults, split_frontmatter
+
     if search_paths is None:
         search_paths = []
 
@@ -1694,6 +1713,9 @@ def resolve_includes(
     # Pattern to match <include src="path"/> or <include src='path'/>
     include_pattern = re.compile(r'<include\s+src=["\']([^"\']+)["\']\s*/>')
 
+    # each included file's effective defaults, in order of inclusion
+    found: list = []
+
     def resolve_single_include(match):
         rel_path = match.group(1)
 
@@ -1701,12 +1723,16 @@ def resolve_includes(
         for search_path in search_paths:
             full_path = search_path / rel_path
             if full_path.exists():
-                from .frontmatter import split_frontmatter
-
-                # an included file's frontmatter is not part of the including template
-                content = split_frontmatter(full_path.read_text(encoding="utf-8")).body
+                # an included file's frontmatter is not part of the including template;
+                # only its context defaults are kept
+                frontmatter = split_frontmatter(full_path.read_text(encoding="utf-8"))
+                own = context_of(frontmatter.meta, str(full_path))
                 # Recursively resolve includes in the included file
-                return resolve_includes(content, full_path.parent, search_paths)
+                text, below = resolve_includes_with_context(
+                    frontmatter.body, full_path.parent, search_paths, frozenset(own)
+                )
+                found.append({**below, **own})
+                return text
 
         # Raise error if include file not found
         searched = (
@@ -1719,7 +1745,8 @@ def resolve_includes(
             + "\n  ".join(searched)
         )
 
-    return include_pattern.sub(resolve_single_include, template_text)
+    text = include_pattern.sub(resolve_single_include, template_text)
+    return text, merge_sibling_defaults(found, overridden)
 
 
 def split_by_checkpoint(template_text: str) -> list:
