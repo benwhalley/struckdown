@@ -244,6 +244,15 @@ class StruckdownResult(BaseModel):
         default_factory=dict,
         description="Intermediate LLM calls and processing steps for multi-stage extractions (e.g., pattern expansion)",
     )
+    meta: dict[str, Any] = Field(
+        default_factory=dict,
+        description="The template's frontmatter, as written (host keys and context included)",
+    )
+    output_keys: list[str] | None = Field(
+        default=None,
+        description="The slots the frontmatter's returns / excludes name as outputs; "
+        "None when every slot is one",
+    )
 
     def __str__(self):
         # abbreviate first prompt
@@ -288,7 +297,9 @@ class StruckdownResult(BaseModel):
                 action=seg.action,
                 options=seg.options,
             )
-        return StruckdownResult(results=stripped, interim_results={})
+        return StruckdownResult(
+            results=stripped, interim_results={}, meta=self.meta, output_keys=self.output_keys
+        )
 
     def __setitem__(self, key: str, value: SlotResult):
         """Set a result, enforcing SlotResult type and ensuring name is set."""
@@ -323,7 +334,16 @@ class StruckdownResult(BaseModel):
 
     @property
     def outputs(self):
-        return Box({k: v.output for k, v in self.results.items()})
+        """The template's outputs: every slot, or those its frontmatter's ``returns`` /
+        ``excludes`` name. ``results`` still holds every slot that ran.
+
+        Send this, never the whole result, to anyone who shouldn't see the rest: ``meta`` and
+        the excluded slots travel with the result.
+        """
+        keys = self.output_keys
+        return Box(
+            {k: v.output for k, v in self.results.items() if keys is None or k in keys}
+        )
 
     @property
     def thinking(self) -> Dict[str, str]:

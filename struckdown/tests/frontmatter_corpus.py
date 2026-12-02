@@ -458,3 +458,46 @@ if __name__ == "__main__":
         snapshot = replay(json.loads(Path(paths.pop(0)).read_text(encoding="utf-8")))
     _write(snapshot, Path(paths[0]))
     print(f"{len(snapshot)} templates -> {paths[0]}")
+
+
+# --- for behaviour tests: a recorder that gives chosen answers -----------------------------
+
+
+class _Answering(_Recorder):
+    """A recorder whose answers are chosen by the fields the requested output has."""
+
+    def __init__(self, model_name: str, sink: list, answers: dict):
+        super().__init__(model_name, sink)
+        self._answers = answers
+
+    def _choose(self, params) -> None:
+        tools = params.output_tools
+        fields = tools[0].parameters_json_schema.get("properties", {}) if tools else {}
+        self.custom_output_args = {k: v for k, v in self._answers.items() if k in fields} or None
+
+    async def request(self, messages, model_settings, model_request_parameters):
+        self._choose(model_request_parameters)
+        return await super().request(messages, model_settings, model_request_parameters)
+
+    @asynccontextmanager
+    async def request_stream(self, messages, model_settings, model_request_parameters, *a, **kw):
+        self._choose(model_request_parameters)
+        async with super().request_stream(
+            messages, model_settings, model_request_parameters, *a, **kw
+        ) as response:
+            yield response
+
+
+@contextmanager
+def answering(sink: list, **answers):
+    """Like ``recording``, answering each output field named in ``answers`` with its value."""
+    with (
+        sd.no_cache(),
+        no_network(),
+        patch.object(
+            sd.LLM,
+            "get_pydantic_model",
+            lambda self, creds=None: _Answering(self.model_name, sink, answers),
+        ),
+    ):
+        yield

@@ -1,0 +1,165 @@
+{
+ "type": "chatter",
+ "results": {
+  "colour": {
+   "name": "colour",
+   "prompt": "Pick one. ",
+   "output": null,
+   "completion": {
+    "usage": {
+     "prompt_tokens": 53,
+     "completion_tokens": 2,
+     "total_tokens": 55,
+     "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "cache_creation_tokens": 0
+     }
+    },
+    "_hidden_params": {
+     "response_cost": null
+    },
+    "_request_messages": [
+     {
+      "role": "user",
+      "content": "Pick one."
+     }
+    ],
+    "_thinking": null,
+    "_cost_breakdown": null,
+    "_provider_response_id": "",
+    "_finish_reason": "",
+    "_output": {
+     "llm_config": {
+      "temperature": 0.7,
+      "model": null,
+      "mode": null,
+      "max_tokens": null,
+      "seed": null,
+      "thinking": null
+     },
+     "response": null
+    },
+    "_cached": false,
+    "_decision": {
+     "type": "choice",
+     "calibrated": false,
+     "choice": null,
+     "probabilities": {
+      "red": 0.0,
+      "green": 0.0
+     },
+     "confidence": null
+    }
+   },
+   "action": "pick",
+   "options": [
+    [
+     null,
+     "red",
+     false
+    ],
+    [
+     null,
+     "green",
+     false
+    ]
+   ],
+   "params": null,
+   "response_schema": {
+    "properties": {
+     "response": {
+      "anyOf": [
+       {
+        "enum": [
+         "red",
+         "green"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "A selection from these options: 'red', 'green', or null if no valid selection can be made. No discussion or explanation, just the text of the choice exactly matching one of the options provided, or null.",
+      "title": "Response"
+     }
+    },
+    "title": "SelectionResponseSchema",
+    "type": "object"
+   }
+  },
+  "why": {
+   "name": "why",
+   "prompt": "\n\nSay why. ",
+   "output": null,
+   "completion": {
+    "usage": {
+     "prompt_tokens": 56,
+     "completion_tokens": 3,
+     "total_tokens": 59,
+     "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "cache_creation_tokens": 0
+     }
+    },
+    "_hidden_params": {
+     "response_cost": null
+    },
+    "_request_messages": [
+     {
+      "role": "user",
+      "content": "Pick one."
+     },
+     {
+      "role": "assistant",
+      "content": "None"
+     },
+     {
+      "role": "user",
+      "content": "Say why."
+     }
+    ],
+    "_thinking": null,
+    "_cost_breakdown": null,
+    "_provider_response_id": "",
+    "_finish_reason": "",
+    "_output": {
+     "llm_config": {
+      "temperature": 0.7,
+      "model": null,
+      "mode": null,
+      "max_tokens": null,
+      "seed": null,
+      "thinking": null
+     },
+     "response": null
+    },
+    "_cached": false
+   },
+   "action": "why",
+   "options": null,
+   "params": null,
+   "response_schema": {
+    "properties": {
+     "response": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "An intelligent completion that responds to the context in a concise manner, or null if no response is appropriate.",
+      "title": "Response"
+     }
+    },
+    "title": "OptionalDefaultResponseSchema",
+    "type": "object"
+   }
+  }
+ },
+ "interim_results": {}
+}

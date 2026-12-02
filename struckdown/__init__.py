@@ -85,7 +85,7 @@ from .audio_probe import (AudioValidation, probe_audio_duration,
                           validate_audio_for_transcription)
 from .extract import (ExtractionError, extract_rows, extract_text,
                       is_spreadsheet, is_supported)
-from .frontmatter import Frontmatter, split_frontmatter
+from .frontmatter import Frontmatter, output_keys, split_frontmatter
 try:
     from pydantic_ai.models import parse_model_id
 except ImportError:
@@ -96,6 +96,7 @@ except ImportError:
         return "openai", model_id
 from .parsing import (SlotInfo, _add_default_completion_if_needed,
                       extract_slot_variable_refs, extract_slots,
+                      find_slots_with_positions,
                       format_parse_error, parser, parser_with_state,
                       resolve_includes, split_by_checkpoint)
 from .response_types import ResponseTypes
@@ -184,7 +185,31 @@ def _compile(
     )
     segments = split_by_checkpoint(resolved)
     logger.debug(f"Split into {len(segments)} raw segments")
-    return Compiled(frontmatter=frontmatter, segments=segments)
+    meta = frontmatter.meta
+    slot_names = (
+        list(dict.fromkeys(key for key, *_ in find_slots_with_positions(resolved)))
+        if meta
+        else []
+    )
+    return Compiled(
+        frontmatter=frontmatter,
+        segments=segments,
+        output_keys=output_keys(meta, slot_names) if meta else None,
+    )
+
+
+def _new_result(compiled: Compiled) -> StruckdownResult:
+    """An empty result carrying the template's frontmatter and outputs."""
+    if not compiled.frontmatter.meta:
+        return StruckdownResult()
+    return StruckdownResult(meta=compiled.frontmatter.meta, output_keys=compiled.output_keys)
+
+
+def _flag_excluded(event, keys: list[str] | None):
+    """Mark a slot event whose slot isn't one of the template's outputs."""
+    if keys is None or not isinstance(event, (SlotCompleted, SlotStreamStart)):
+        return event
+    return event.model_copy(update={"excluded": event.slot_key not in keys})
 
 
 def _earlier_blocks(segment_data, batch, seg_idx, key, context) -> List[str]:
@@ -246,7 +271,7 @@ async def _complete_single_run(
     raw_segments = compiled.segments
 
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
-    final = StruckdownResult()
+    final = _new_result(compiled)
     accumulated_context = context.copy()
 
     # Track global system messages (persist across checkpoints)
@@ -831,7 +856,8 @@ async def complete_incremental_async(
     raw_segments = compiled.segments
 
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
-    all_results = StruckdownResult()
+    all_results = _new_result(compiled)
+    keys = compiled.output_keys
     accumulated_context = context.copy()
     # slot_key -> segment_index for slots that have started streaming and not
     # yet completed; they are retracted if the run fails partway through.
@@ -1055,6 +1081,7 @@ async def complete_incremental_async(
                     limits=limits,
                     **(extra_kwargs or {}),
                 ):
+                    event = _flag_excluded(event, keys)
                     yield event
                     # Track slots whose tokens are already on the consumer's
                     # wire but which have not produced a final value: only
@@ -1105,7 +1132,7 @@ async def complete_incremental_async(
                     for event in events:
                         if isinstance(event, SlotCompleted):
                             all_results[event.slot_key] = event.result
-                        yield event
+                        yield _flag_excluded(event, keys)
 
                 # Yield checkpoint event
                 yield CheckpointReached(

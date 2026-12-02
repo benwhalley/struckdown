@@ -26,6 +26,8 @@ class SlotCompleted(BaseModel):
     result: SlotResult
     elapsed_ms: float
     was_cached: bool
+    # True when the template's frontmatter leaves this slot out of its outputs
+    excluded: bool = False
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -57,6 +59,8 @@ class SlotStreamStart(BaseModel):
     type: Literal["stream_start"] = "stream_start"
     segment_index: int
     slot_key: str
+    # True when the template's frontmatter leaves this slot out of its outputs
+    excluded: bool = False
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

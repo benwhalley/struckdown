@@ -33,3 +33,28 @@ def test_an_included_files_slots_are_parsed_without_its_block():
     text = resolve_includes((FIXTURES / "fm_main.sd").read_text(), FIXTURES, [])
     keys = [key for segment in parse_syntax(text) for key in segment]
     assert keys == ["grade", "reason"]
+
+
+def test_an_included_files_metadata_is_not_in_result_meta():
+    import struckdown as sd
+
+    path = FIXTURES / "fm_main.sd"
+    top = "---\nname: top\n---\n"
+    with corpus.recording([]), sd.no_cache():
+        bare = sd.complete(
+            path.read_text(),
+            CONTEXT,
+            model=sd.LLM(model_name="test"),
+            credentials=corpus.CREDS,
+            template_path=path,
+        )
+        framed = sd.complete(
+            top + path.read_text(),
+            CONTEXT,
+            model=sd.LLM(model_name="test"),
+            credentials=corpus.CREDS,
+            template_path=path,
+        )
+    assert bare.meta == {}
+    assert framed.meta == {"name": "top"}
+    assert bare.output_keys is None and framed.output_keys is None

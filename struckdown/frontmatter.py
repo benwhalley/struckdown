@@ -171,3 +171,49 @@ def read_keys(meta: dict) -> list[str]:
 def passed_through(meta: dict) -> list[str]:
     """The keys in ``meta`` left for the host."""
     return [k for k in meta if k not in STRUCKDOWN_KEYS]
+
+
+# --- outputs: returns / excludes ----------------------------------------------------------
+
+
+def _slot_list(meta: dict, key: str) -> list[str]:
+    value = meta[key]
+    if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+        raise TemplateSyntaxError(
+            f"Frontmatter: `{key}` must be a list of slot names, such as [{key[:-1]}_a], "
+            f"got {value!r}"
+        )
+    return list(dict.fromkeys(value))
+
+
+def validate_outputs_meta(meta: dict, slot_names: list[str]) -> None:
+    """Raise ``TemplateSyntaxError`` unless ``returns`` / ``excludes`` are usable.
+
+    ``slot_names`` are the template's slots, after includes are resolved.
+    """
+    given = [k for k in OUTPUT_KEYS if k in meta]
+    if len(given) == 2:
+        raise TemplateSyntaxError("Frontmatter: give `returns` or `excludes`, not both")
+    for key in given:
+        unknown = [n for n in _slot_list(meta, key) if n not in slot_names]
+        if unknown:
+            raise TemplateSyntaxError(
+                f"Frontmatter: `{key}` names {', '.join(unknown)}, which "
+                f"{'is not a slot' if len(unknown) == 1 else 'are not slots'} in the template "
+                f"(slots: {', '.join(slot_names) or 'none'})"
+            )
+
+
+def output_keys(meta: dict, slot_names: list[str]) -> list[str] | None:
+    """The slots that are the template's outputs, or None when every slot is.
+
+    ``returns: [a, b]`` gives ``[a, b]``; ``excludes: [a]`` gives every other slot, in template
+    order. Validated first (see ``validate_outputs_meta``).
+    """
+    validate_outputs_meta(meta, slot_names)
+    if "returns" in meta:
+        return _slot_list(meta, "returns")
+    if "excludes" in meta:
+        excluded = _slot_list(meta, "excludes")
+        return [n for n in slot_names if n not in excluded]
+    return None
