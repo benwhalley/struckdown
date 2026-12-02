@@ -217,3 +217,145 @@ def output_keys(meta: dict, slot_names: list[str]) -> list[str] | None:
         excluded = _slot_list(meta, "excludes")
         return [n for n in slot_names if n not in excluded]
     return None
+
+
+# --- slot defaults: thinking, model, temperature, max_tokens, seed, mode -----------------
+
+ALL_SLOTS = "all"
+# filled into a slot's own options, where routing reads them; they override the run's model
+ROUTING_KEYS = ("model", "mode")
+# go in under the caller's extra_kwargs, so the caller can override them
+SETTING_KEYS = ("thinking", "temperature", "max_tokens", "seed")
+
+
+def _registered(name: str):
+    from .response_types import ResponseTypes
+
+    return ResponseTypes.get(name)
+
+
+def _check_value(key: str, where: str, value: Any) -> Any:
+    """One default, validated as the same option on a slot would be; the value to use."""
+    from pydantic import ValidationError
+
+    from .return_type_models import LLMConfig
+
+    try:
+        return getattr(LLMConfig.model_validate({key: value}, strict=False), key)
+    except ValidationError as exc:
+        reason = exc.errors()[0]["msg"] if exc.errors() else str(exc)
+        raise TemplateSyntaxError(
+            f"Frontmatter: `{key}` for {where} can't be {value!r}: {reason}"
+        ) from None
+
+
+def _defaults_table(meta: dict) -> dict[str, dict[str, Any]]:
+    """The slot defaults in ``meta``, validated: ``{key: {"all" | type name: value}}``.
+
+    A scalar is the default for all slots; a mapping is keyed by slot type, with ``all`` as
+    the catch-all. A key, or a type, whose value is None is absent.
+    """
+    table: dict[str, dict[str, Any]] = {}
+    for key in DEFAULT_KEYS:
+        value = meta.get(key)
+        if value is None:
+            continue
+        by_type = value if isinstance(value, dict) else {ALL_SLOTS: value}
+        unknown = [t for t in by_type if t != ALL_SLOTS and _registered(str(t)) is None]
+        if unknown:
+            raise TemplateSyntaxError(
+                f"Frontmatter: `{key}` is keyed by slot type, and {', '.join(map(str, unknown))} "
+                f"{'is not a registered type' if len(unknown) == 1 else 'are not registered types'}"
+                f" (use `{ALL_SLOTS}` for every slot)"
+            )
+        types = [t for t in by_type if t != ALL_SLOTS and by_type[t] is not None]
+        same = [
+            (a, b)
+            for i, a in enumerate(types)
+            for b in types[i + 1 :]
+            if _registered(a) is _registered(b)
+        ]
+        if same:
+            a, b = same[0]
+            raise TemplateSyntaxError(
+                f"Frontmatter: `{key}` gives both `{a}` and `{b}`, which are the same slot type"
+            )
+        if key == "mode" and by_type.get(ALL_SLOTS) is not None:
+            raise TemplateSyntaxError(
+                "Frontmatter: `mode` can't be set for all slots, only by type "
+                "(mode: {pick: decision}): other types can't run on a decision model"
+            )
+        table[key] = {
+            t: _check_value(key, "all slots" if t == ALL_SLOTS else f"`{t}` slots", v)
+            for t, v in by_type.items()
+            if v is not None
+        }
+    return table
+
+
+def validate_defaults_meta(meta: dict) -> None:
+    """Raise ``TemplateSyntaxError`` unless the slot defaults in ``meta`` are usable."""
+    _defaults_table(meta)
+
+
+def _pick(table: dict[str, Any], slot_type: str) -> tuple[Any, bool] | None:
+    """(value, from_all) for a slot of ``slot_type``: its type's default over all slots'."""
+    rt = _registered(slot_type)
+    typed = [v for t, v in table.items() if t != ALL_SLOTS and _registered(t) is rt]
+    if typed:
+        return typed[0], False
+    if ALL_SLOTS in table:
+        return table[ALL_SLOTS], True
+    return None
+
+
+def defaults_for(meta: dict, slot_info) -> dict:
+    """The frontmatter's defaults for one slot: by type over all slots.
+
+    Actions make no model call and get none. An all-slots ``model`` skips decision slots
+    (``decide``, or ``mode=decision`` from the slot or from the frontmatter's ``mode``); a
+    by-type ``model`` applies to them.
+    """
+    from .parsing import get_completion_type
+
+    if not meta:
+        return {}
+    slot_type = get_completion_type(slot_info)
+    if slot_type == "action":
+        return {}
+    chosen = {
+        key: picked
+        for key, table in _defaults_table(meta).items()
+        if (picked := _pick(table, slot_type)) is not None
+    }
+    own = slot_info.llm_kwargs or {}
+    mode = own.get("mode") or (chosen["mode"][0] if "mode" in chosen else None)
+    decision = slot_info.action_type == "decide" or mode == "decision"
+    return {
+        key: value
+        for key, (value, from_all) in chosen.items()
+        if not (key == "model" and from_all and decision)
+    }
+
+
+def with_slot_defaults(meta: dict, slot_info):
+    """``slot_info`` with the frontmatter's ``model`` and ``mode`` filled into its options,
+    where it doesn't set them itself. The other defaults go in at call time, under the
+    caller's settings (``segment_processor.slot_call_kwargs``)."""
+    defaults = defaults_for(meta, slot_info)
+    own = slot_info.llm_kwargs or {}
+    fill = {k: defaults[k] for k in ROUTING_KEYS if k in defaults and k not in own}
+    if not fill:
+        return slot_info
+    return slot_info._replace(llm_kwargs={**fill, **own})
+
+
+def setting_defaults_for(meta: dict, slot_info) -> dict:
+    """The defaults that go in under the caller's settings for one slot's call."""
+    defaults = defaults_for(meta, slot_info)
+    return {k: defaults[k] for k in SETTING_KEYS if k in defaults}
+
+
+def model_names(meta: dict) -> dict[str, str]:
+    """The ``model`` defaults: ``{"all" | type name: model name}``."""
+    return _defaults_table(meta).get("model", {})

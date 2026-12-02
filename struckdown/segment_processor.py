@@ -128,13 +128,15 @@ def extract_header_message(template_str: str) -> Tuple[str, str]:
     return header_message, remaining.strip()
 
 
-def build_slot_info_map(body_template: str) -> Dict[str, PromptPart]:
+def build_slot_info_map(body_template: str, template_meta: dict | None = None) -> Dict[str, PromptPart]:
     """Parse template and build map of slot_key -> PromptPart.
 
     Uses the main Lark parser to get authoritative slot information.
 
     Args:
         body_template: Template body (without system tags)
+        template_meta: The template's frontmatter; its ``model`` and ``mode`` defaults are
+            filled into each slot's options where the slot doesn't set them
 
     Returns:
         Dict mapping slot key to PromptPart with return_type, options, etc.
@@ -154,16 +156,37 @@ def build_slot_info_map(body_template: str) -> Dict[str, PromptPart]:
         raise TemplateError(f"Could not parse the template's slots: {e}", original_error=e) from e
 
     # NamedSegment is an OrderedDict of (key, PromptPart) pairs
-    return {key: part for segment in parsed_segments for key, part in segment.items() if key}
+    infos = {key: part for segment in parsed_segments for key, part in segment.items() if key}
+    return with_defaults(infos, template_meta)
 
 
-def slot_call_kwargs(slot_info: PromptPart, extra_kwargs: Optional[dict]) -> dict:
+def with_defaults(infos: dict[str, PromptPart], template_meta: dict | None) -> dict[str, PromptPart]:
+    """Slots with the frontmatter's ``model`` and ``mode`` filled in."""
+    if not template_meta:
+        return infos
+    from .frontmatter import with_slot_defaults
+
+    return {key: with_slot_defaults(template_meta, part) for key, part in infos.items()}
+
+
+def slot_call_kwargs(
+    slot_info: PromptPart, extra_kwargs: dict | None, template_meta: dict | None = None
+) -> dict:
     """The settings one slot's model call is made with.
 
-    The slot's own options beat the caller's ``extra_kwargs``. The type's built-in defaults
-    (``ResponseModel.llm_config``) fill in later, in ``llm._merge_llm_config_defaults``.
+    Highest first: the slot's own options, the caller's ``extra_kwargs``, the frontmatter's
+    default for the slot's type, its default for all slots. The type's built-in defaults
+    (``ResponseModel.llm_config``) fill in after, in ``llm._merge_llm_config_defaults``.
     """
-    return {**(extra_kwargs or {}), **(slot_info.llm_kwargs or {})}
+    if not template_meta:
+        return {**(extra_kwargs or {}), **(slot_info.llm_kwargs or {})}
+    from .frontmatter import setting_defaults_for
+
+    return {
+        **setting_defaults_for(template_meta, slot_info),
+        **(extra_kwargs or {}),
+        **(slot_info.llm_kwargs or {}),
+    }
 
 
 def render_template(
@@ -205,6 +228,7 @@ async def _process_together_group(
     segment_index: int,
     extra_kwargs: dict,
     strict_params: bool = False,
+    template_meta: dict | None = None,
 ) -> AsyncGenerator:
     """Process all slots in a together group simultaneously.
 
@@ -314,7 +338,7 @@ async def _process_together_group(
         else:
             # Call LLM
             logger.debug(f"Together: STARTING LLM call for {slot_key}")
-            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
+            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs, template_meta)
             slot_llm, slot_creds = resolve_slot_model(slot_info, llm, credentials)
             with slot_context(slot_key, slot_llm.model_ref):
                 async with aheld_usage():
@@ -557,6 +581,7 @@ async def process_segment_with_delta_incremental(
     deps=None,
     deps_type=None,
     limits=None,
+    template_meta: dict | None = None,
     **extra_kwargs,
 ) -> AsyncGenerator:
     """Process a template segment, yielding SlotCompleted events as each slot is filled.
@@ -574,6 +599,7 @@ async def process_segment_with_delta_incremental(
         global_system_messages: System messages from previous segments (globals persist)
         global_header_messages: Header messages from previous segments (sent as user role)
         segment_index: Index of this segment (for event metadata)
+        template_meta: The template's frontmatter, for its slot defaults
         **extra_kwargs: Additional LLM parameters
 
     Yields:
@@ -595,7 +621,7 @@ async def process_segment_with_delta_incremental(
     body_template = template_str
 
     # Parse template once with main parser to get slot info (return types, options, etc.)
-    slot_info_map = build_slot_info_map(body_template)
+    slot_info_map = build_slot_info_map(body_template, template_meta)
 
     # slots with Jinja in their options are parsed again from each render
     from .parsing import mask_slot_jinja, parse_rendered_slot
@@ -607,11 +633,14 @@ async def process_segment_with_delta_incremental(
             return slot_info_map
         return {
             **slot_info_map,
-            **{
-                key: parse_rendered_slot(key, inner)
-                for key, _, _, inner in find_slots_with_positions(rendered_text)
-                if key in dynamic_slots
-            },
+            **with_defaults(
+                {
+                    key: parse_rendered_slot(key, inner)
+                    for key, _, _, inner in find_slots_with_positions(rendered_text)
+                    if key in dynamic_slots
+                },
+                template_meta,
+            ),
         }
 
     # Analyze template for conditional dependencies if not provided
@@ -655,7 +684,7 @@ async def process_segment_with_delta_incremental(
         from .llm import structured_chat_async
         from .routing import resolve_slot_model
 
-        call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
+        call_kwargs = slot_call_kwargs(slot_info, extra_kwargs, template_meta)
         slot_llm, slot_creds = resolve_slot_model(slot_info, llm, credentials)
         if slot_llm.model_ref is not None:
             # this task runs in its own copy of the context
@@ -762,6 +791,7 @@ async def process_segment_with_delta_incremental(
                 segment_index=segment_index,
                 extra_kwargs=extra_kwargs,
                 strict_params=strict_params,
+                template_meta=template_meta,
             ):
                 together_events.append(event)
                 yield event
@@ -871,7 +901,7 @@ async def process_segment_with_delta_incremental(
             def _on_tool_event(kind, payload):
                 queue.put_nowait(("event", (kind, payload)))
 
-            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
+            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs, template_meta)
 
             category = classify_slot(slot_info.action_type, return_type)
             should_stream = stream and category == SlotCategory.FREE_TEXT
@@ -966,7 +996,7 @@ async def process_segment_with_delta_incremental(
         else:
             # Classify slot for streaming and token efficiency
             category = classify_slot(slot_info.action_type, return_type)
-            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs)
+            call_kwargs = slot_call_kwargs(slot_info, extra_kwargs, template_meta)
 
             should_stream = (
                 stream
@@ -1127,6 +1157,7 @@ async def process_segment_with_delta(
     deps=None,
     deps_type=None,
     limits=None,
+    template_meta: dict | None = None,
     **extra_kwargs,
 ):
     """Process a template segment using delta-based re-rendering.
@@ -1169,6 +1200,7 @@ async def process_segment_with_delta(
         deps=deps,
         deps_type=deps_type,
         limits=limits,
+        template_meta=template_meta,
         **extra_kwargs,
     )
 

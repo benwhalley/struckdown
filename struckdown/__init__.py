@@ -85,7 +85,8 @@ from .audio_probe import (AudioValidation, probe_audio_duration,
                           validate_audio_for_transcription)
 from .extract import (ExtractionError, extract_rows, extract_text,
                       is_spreadsheet, is_supported)
-from .frontmatter import Frontmatter, output_keys, split_frontmatter
+from .frontmatter import (Frontmatter, output_keys, split_frontmatter,
+                          validate_defaults_meta)
 try:
     from pydantic_ai.models import parse_model_id
 except ImportError:
@@ -105,7 +106,7 @@ from .results import (StruckdownResult, CostSummary, SlotResult,
                       progress_tracking)
 from .return_type_models import (ACTION_LOOKUP, LLMConfig, SlotCategory,
                                 THINKING_LEVELS, classify_slot)
-from .routing import set_active_registry
+from .routing import check_frontmatter_models, set_active_registry
 from .segment_processor import (process_segment_with_delta,
                                 process_segment_with_delta_incremental)
 from .validation import (ParsedOptions, parse_options,
@@ -191,6 +192,8 @@ def _compile(
         if meta
         else []
     )
+    if meta:
+        validate_defaults_meta(meta)
     return Compiled(
         frontmatter=frontmatter,
         segments=segments,
@@ -269,6 +272,8 @@ async def _complete_single_run(
 
     compiled = _compile(multipart_prompt, template_path, include_paths)
     raw_segments = compiled.segments
+    template_meta = compiled.frontmatter.meta or None
+    check_frontmatter_models(template_meta)
 
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
     final = _new_result(compiled)
@@ -410,6 +415,7 @@ async def _complete_single_run(
             deps=deps,
             deps_type=deps_type,
             limits=limits,
+            template_meta=template_meta,
             **(extra_kwargs or {}),
         )
         return seg_idx, result, data["system_template"], data["header_template"]
@@ -854,6 +860,8 @@ async def complete_incremental_async(
 
     compiled = _compile(multipart_prompt, template_path, include_paths)
     raw_segments = compiled.segments
+    template_meta = compiled.frontmatter.meta or None
+    check_frontmatter_models(template_meta)
 
     # EXECUTION TIME: Process segments in batches (parallel within each batch)
     all_results = _new_result(compiled)
@@ -1010,6 +1018,7 @@ async def complete_incremental_async(
                 strict_undefined=strict_undefined,
                 strict_params=strict_params,
                 stop_at=stop_at,
+                template_meta=template_meta,
                 **(extra_kwargs or {}),
             ):
                 events.append(event)
@@ -1079,6 +1088,7 @@ async def complete_incremental_async(
                     deps=deps,
                     deps_type=deps_type,
                     limits=limits,
+                    template_meta=template_meta,
                     **(extra_kwargs or {}),
                 ):
                     event = _flag_excluded(event, keys)

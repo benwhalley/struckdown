@@ -401,6 +401,7 @@ class YAMLTypeLoader:
             factory = self._create_type_factory(type_name, model, defn)
 
             # register with ResponseTypes
+            ResponseTypes.check_name(type_name)
             ResponseTypes._registry[type_name] = factory
             self._registered.add(type_name)
             registered.append(type_name)

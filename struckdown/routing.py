@@ -76,3 +76,30 @@ def resolve_slot_model(
 
     creds = spec.as_credentials() if (spec.api_key or spec.base_url) else credentials
     return spec.as_llm(), creds
+
+
+def check_frontmatter_models(meta: dict | None) -> None:
+    """Fail before any call if the frontmatter's ``model`` can't be used with this registry.
+
+    With no registry the names go to the provider as given, as a slot's ``model=`` does.
+    """
+    registry = _active_registry.get()
+    if not meta or registry is None:
+        return
+    from .frontmatter import ALL_SLOTS, model_names
+
+    for slot_type, name in model_names(meta).items():
+        where = "all slots" if slot_type == ALL_SLOTS else f"{slot_type} slots"
+        try:
+            spec, _ = registry.match(name)
+        except ValueError as exc:
+            raise ValueError(
+                f"The template's frontmatter sets model {name!r} for {where}, which none of "
+                f"the models passed matches: {exc}"
+            ) from None
+        if slot_type == ALL_SLOTS and spec.model_type == "decision":
+            raise ValueError(
+                f"The template's frontmatter sets model {name!r} for all slots, but "
+                f"{spec.model_name} is a decision model; route types to it by type "
+                f"(model: {{decide: {name}}}) or with mode: {{pick: decision}}"
+            )

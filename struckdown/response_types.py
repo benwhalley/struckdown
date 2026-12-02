@@ -11,6 +11,10 @@ from typing import Any, Callable, Dict, List, Union
 logger = logging.getLogger(__name__)
 
 
+# names a slot type can't have
+RESERVED_TYPE_NAMES = frozenset({"all"})
+
+
 class ResponseTypes:
     """Global registry for response types (built-in and custom).
 
@@ -54,6 +58,8 @@ class ResponseTypes:
                 ...
         """
 
+        cls.check_name(type_name)
+
         def decorator(model_or_factory: Union[type, Callable]) -> Union[type, Callable]:
             cls._registry[type_name] = model_or_factory
             logger.debug(
@@ -62,6 +68,15 @@ class ResponseTypes:
             return model_or_factory
 
         return decorator
+
+    @classmethod
+    def check_name(cls, type_name: str) -> None:
+        """Refuse a name struckdown reserves: ``all`` is the catch-all in frontmatter."""
+        if type_name in RESERVED_TYPE_NAMES:
+            raise ValueError(
+                f"A slot type can't be called {type_name!r}: in a template's frontmatter, "
+                f"{type_name!r} means every slot (thinking: {{{type_name}: high}})"
+            )
 
     @classmethod
     def get(cls, type_name: str, default: Any = None) -> Union[type, Callable, None]:

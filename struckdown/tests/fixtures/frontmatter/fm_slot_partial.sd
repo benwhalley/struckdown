@@ -1,4 +1,6 @@
 ---
 returns: [verdict]
+thinking: high
+temperature: 1.9
 ---
 Rate the essay. [[verdict]]
