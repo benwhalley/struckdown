@@ -1,6 +1,68 @@
 
 # Changelog
 
+### 0.22.0
+
+**Added**
+- Templates can start with a YAML frontmatter block, which is never sent to the
+  model (see `docs/reference/frontmatter.md`). Struckdown reads nine keys:
+  - `returns` / `excludes`: which slots are the template's outputs.
+    `result.outputs` holds only those; `result.results` still holds every slot.
+    `SlotCompleted` and `SlotStreamStart` events carry `excluded`.
+  - `thinking`, `model`, `temperature`, `max_tokens`, `seed`, `mode`: slot
+    defaults, for every slot or by slot type (`thinking: {think: high}`).
+    A slot's own option and the caller's `extra_kwargs` win over them, except
+    for `model` and `mode`, which route the slot as `model=` on it does.
+  - `context`: default values for template variables. An included file's
+    `context` defaults are merged (nearer the top wins; two included files
+    that disagree are an error).
+
+  Every other key is passed through, in `result.meta`. Templates without a
+  block behave exactly as before. Errors in the block (bad values, unknown
+  slot names, unknown types) stop the run before any model call.
+- `split_frontmatter(text, strict=False)` and `Frontmatter`. Hosts that store
+  templates should check them with `strict=True` when they are saved: at run
+  time a block struckdown can't read is sent as text, with a warning.
+- `StruckdownResult.meta` and `output_keys`. Results saved by 0.21 load with
+  `meta={}` and `output_keys=None`.
+- `sd check FILE` checks a template without calling a model: syntax and
+  frontmatter errors at their line in the file, the keys read and passed
+  through, each slot's options, `context` defaults and their sources, and the
+  inputs the caller must pass.
+- `--all-slots` for `sd chat` and `sd batch`, which otherwise print (or write
+  as columns) only the template's outputs.
+- Line numbers in errors and `PromptPart.line_number` count lines of the file,
+  frontmatter included.
+
+**Changed** (three behaviour changes for templates and callers)
+- `thinking` from the caller's `extra_kwargs` is validated, by the same rule as
+  a slot's `thinking=`: one of `off`, `minimal`, `low`, `medium`, `high`,
+  `xhigh`, or `False` (meaning `off`), or `None`. Anything else, including
+  `True` and the strings `on`, `true`, `yes`, `false` and `no`, which were
+  accepted before, raises `ValueError` before the first call, whatever
+  `strict_params` says. `sd chat --thinking` takes the six levels; `on` is gone.
+- A template that starts with a YAML block no longer sends that block to the
+  model. The Hub's `describe-slide` practice prompt is one: its prompt loses
+  its first four lines (and misses the cache once).
+- No slot type can be called `all` (registering one raises), since frontmatter
+  uses `all` for "every slot type".
+
+**Also changed**
+- `sd check` was a hidden alias of `sd explain`, which calls a model to
+  summarise the template; it is now the checker above. Use `sd explain` for
+  the old behaviour.
+- `sd flat`, `sd graph` and `sd explain` strip an included file's
+  frontmatter. `sd flat` keeps the top-level block and warns when included
+  files set `context` defaults that the flattened copy no longer carries.
+- Serialised results include `"meta"` and `"output_keys"`.
+- New dependency: `pyyaml>=6`.
+
+**Upgrading**
+- Check that nothing passes `thinking=True`, `"on"` or another word outside the
+  six levels in `extra_kwargs`.
+- Check stored templates (database rows included) for any that start with
+  `---`: their opening block is now metadata, not prompt.
+
 ### 0.21.0
 
 **Added**
