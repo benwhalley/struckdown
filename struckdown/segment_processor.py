@@ -128,7 +128,9 @@ def extract_header_message(template_str: str) -> Tuple[str, str]:
     return header_message, remaining.strip()
 
 
-def build_slot_info_map(body_template: str, template_meta: dict | None = None) -> Dict[str, PromptPart]:
+def build_slot_info_map(
+    body_template: str, template_meta: dict | None = None
+) -> Dict[str, PromptPart]:
     """Parse template and build map of slot_key -> PromptPart.
 
     Uses the main Lark parser to get authoritative slot information.
@@ -160,7 +162,9 @@ def build_slot_info_map(body_template: str, template_meta: dict | None = None) -
     return with_defaults(infos, template_meta)
 
 
-def with_defaults(infos: dict[str, PromptPart], template_meta: dict | None) -> dict[str, PromptPart]:
+def with_defaults(
+    infos: dict[str, PromptPart], template_meta: dict | None
+) -> dict[str, PromptPart]:
     """Slots with the frontmatter's ``model`` and ``mode`` filled in."""
     if not template_meta:
         return infos

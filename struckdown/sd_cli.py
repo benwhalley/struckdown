@@ -2188,7 +2188,9 @@ def _check(prompt_file: Path) -> None:
         typer.echo(f"  read by struckdown: {', '.join(read_keys(meta)) or '(none)'}")
         typer.echo(f"  passed through:     {', '.join(map(str, passed_through(meta))) or '(none)'}")
         for key, known in near_misses(meta).items():
-            typer.echo(f"  ! {at(key)}`{key}` isn't a key struckdown reads: did you mean `{known}`?")
+            typer.echo(
+                f"  ! {at(key)}`{key}` isn't a key struckdown reads: did you mean `{known}`?"
+            )
     else:
         typer.echo("\nNo frontmatter")
 
