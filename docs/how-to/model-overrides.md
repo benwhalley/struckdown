@@ -103,7 +103,7 @@ Use `thinking` to enable extended reasoning (chain-of-thought) on models that su
 ```
 
 **Levels:**
-- `off` -- explicitly disable thinking (for models where it's on by default)
+- `off` (or `False`) -- explicitly disable thinking (for models where it's on by default)
 - `minimal`, `low`, `medium`, `high`, `xhigh` -- increasing reasoning depth
 
 **Omitting `thinking`** means struckdown does not interfere -- the provider's default behaviour applies. This is distinct from `thinking=off`, which explicitly disables it.
@@ -154,13 +154,35 @@ sd chat --strict-params -p template.sd
 
 This is useful for catching typos or ensuring all parameters are supported by the current provider.
 
+## Defaults for the Whole Template
+
+A template's [frontmatter](../reference/frontmatter) can set any of these six options for
+every slot, or by slot type:
+
+```
+---
+temperature: 0.4
+thinking:
+  think: high
+  pick: "off"
+---
+```
+
 ## Priority Order
 
 LLM parameters are applied in this priority order (highest to lowest):
 
 1. **Slot-specific overrides**: `[[type:var|temperature=X]]`
 2. **Global extra_kwargs**: passed to `complete()`
-3. **Return type defaults**: `ResponseModel.llm_config`, which only fill in `temperature`, `seed` or `thinking` when neither of the above set them
+3. **Frontmatter, by type**: `temperature: {pick: 0.1}`
+4. **Frontmatter, all slots**: `temperature: 0.4` or `temperature: {all: 0.4}`
+5. **Return type defaults**: `ResponseModel.llm_config`, which only fill in `temperature`, `seed` or `thinking` when none of the above set them
+
+`model` and `mode` are the exception: like `model=` on a slot, a frontmatter `model` or `mode`
+overrides the run's model, and `extra_kwargs` don't change it.
+
+`thinking` takes the same six values from every source, `extra_kwargs` included; `false`
+means `off`. Anything else (`True`, `"on"`) raises `ValueError` before the first call.
 
 ## Examples
 

@@ -279,6 +279,27 @@ complete("Read this sheet: {{ sheet }} [[extract:answers]]", {"sheet": attach("s
 Images are resized, turned upright and stripped of metadata before sending. See
 [Images](docs/how-to/images.md); install with `pip install 'struckdown[vision]'`.
 
+### Frontmatter
+
+A template can start with a YAML block that is never sent to the model:
+
+```
+---
+name: colour-picker
+returns: [colour]
+temperature: 0.3
+context:
+  mood: cheerful
+---
+Pick a {{mood}} colour: [[pick:colour|red,green,blue]]
+```
+
+`returns` / `excludes` choose the slots in `result.outputs`; `thinking`, `model`,
+`temperature`, `max_tokens`, `seed` and `mode` set defaults for every slot or by type;
+`context` gives default values for variables. Other keys are left for your program, in
+`result.meta`. Check a template with `sd check`. See
+[Frontmatter](docs/reference/frontmatter.md).
+
 ### Memory Boundaries
 
 Use `<checkpoint>` to create memory boundaries and save tokens:

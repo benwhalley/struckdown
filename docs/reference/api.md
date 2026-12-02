@@ -388,7 +388,9 @@ Container for template processing results.
 |----------|------|-------------|
 | `results` | `Dict[str, SlotResult]` | Results by slot name |
 | `response` | `Any` | Last slot's output |
-| `outputs` | `Box` | All outputs as a Box dict |
+| `outputs` | `Box` | The template's outputs as a Box dict: every slot, or those its frontmatter's `returns` / `excludes` name. Send this, not the whole result |
+| `meta` | `dict` | The template's [frontmatter](frontmatter) (`{}` without one) |
+| `output_keys` | `list[str] \| None` | The output slots, or `None` when every slot is one |
 | `thinking` | `Dict[str, str]` | Reasoning text by slot name, where the model returned any |
 | `total_cost` | `float` | Total USD cost. Counts an unknown cost as 0.0 (check `has_unknown_costs`) and cached slots at their original cost |
 | `prompt_tokens` | `int` | Total input tokens |

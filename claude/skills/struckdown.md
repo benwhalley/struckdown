@@ -135,6 +135,10 @@ Use the exclamation prefix or "required" option when the slot MUST have a valid 
 [[extract:code|pattern="\\d{3}-\\d{4}"]]    # Regex pattern
 ```
 
+### Frontmatter (optional)
+
+A YAML block at the very top, never sent to the model: `returns: [a, b]` (or `excludes: [x]`) picks the slots in `result.outputs`; `thinking`, `temperature`, `max_tokens`, `seed`, `model` and `mode` set slot defaults, as one value or by type (`thinking: {think: high, pick: "off"}`); `context: {tone: formal}` gives variable defaults. Run `sd check file.sd` to validate it.
+
 ### System Messages
 
 ```

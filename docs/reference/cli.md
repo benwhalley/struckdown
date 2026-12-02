@@ -92,7 +92,8 @@ The prompt can be given inline, read from a file with `-p`, or piped on stdin
 | `-d`, `--data TEXT` | Load a JSON file as context. `file.json` gives `{% raw %}{{data.key}}{% endraw %}`; `key=file.json` gives `{% raw %}{{data.key.subkey}}{% endraw %}` |
 | `--model-name TEXT` | Model as `provider:model`. Default: `$DEFAULT_LLM` |
 | `--seed INT` | Random seed, where the model supports one |
-| `--thinking TEXT` | Reasoning mode: `on`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh` |
+| `--thinking TEXT` | Reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` |
+| `--all-slots` | Print every slot, not only the template's outputs (its [frontmatter](frontmatter)'s `returns` / `excludes`) |
 | `--show-context` / `--no-show-context` | Print the resolved context after the run (default: off) |
 | `-v`, `--verbose` | Counted: `-v` shows messages, `-vv` adds detail and info logs, `-vvv` debug logs |
 | `-I`, `--include-path PATH` | Extra directory to search for includes; repeatable |
@@ -187,7 +188,18 @@ completion slots, the dependencies of each completion, source line numbers,
 and any parsing errors. With `-o plan.html` it writes HTML; any other
 extension gets plain text.
 
-`sd check` is a hidden, deprecated alias for `sd explain`.
+#### `sd check`
+
+```bash
+sd check PROMPT_FILE
+```
+
+Checks a template without running it or calling a model: syntax and
+[frontmatter](frontmatter) errors with their line in the file, the frontmatter
+keys struckdown reads and those it passes through, each slot's type and
+options, the `context` defaults and where they came from, and the inputs the
+caller must pass. Exits with status 1 on an error. (Before 0.22 `sd check` was
+a hidden alias for `sd explain`.)
 
 #### `sd graph`
 
@@ -333,6 +345,7 @@ Summary:
 | `-p`, `--prompt PATH` | Read the prompt from a file |
 | `-o`, `--output PATH` | Output file, format from extension; repeatable |
 | `-k`, `--keep-inputs` | Include input fields in the output |
+| `--all-slots` | Write every slot as a column, not only the template's outputs (its [frontmatter](frontmatter)'s `returns` / `excludes`) |
 | `--template PATH` | Jinja2 template applied to non-JSON outputs |
 | `-m`, `--model TEXT` | Model name (default: `$DEFAULT_LLM`) |
 | `--seed INT` | Random seed, where the model supports one |
