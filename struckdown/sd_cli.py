@@ -27,6 +27,7 @@ from .actions import discover_actions, load_actions
 from .attachments import Attachment, AttachmentList, attach, readable
 from .errors import Halted
 from .output_formatters import render_template, write_output
+from .frontmatter import split_frontmatter
 from .parsing import find_slots_with_positions
 from .type_loader import discover_yaml_types, load_yaml_types
 from .url_fetch import is_url, read_input_url
@@ -89,6 +90,20 @@ def main(
     pass
 
 
+def _template_search_paths(prompt_file: Path) -> List[Path]:
+    """Where the command line looks for a template's includes."""
+    search_paths = [
+        prompt_file.parent,
+        prompt_file.parent / "templates",
+        Path.cwd(),
+        Path.cwd() / "includes",
+        Path.cwd() / "templates",
+        Path.home() / ".struckdown" / "includes",
+    ]
+    # at minimum, the template's directory
+    return [p for p in search_paths if p.exists() and p.is_dir()] or [prompt_file.parent]
+
+
 def _resolve_template_includes(prompt_file: Path) -> str:
     """Resolve both <include> tags and Jinja2 includes in a template file.
 
@@ -124,19 +139,7 @@ def _resolve_template_includes(prompt_file: Path) -> str:
     block = template_text[: len(template_text) - len(frontmatter.body)]
     template_text = frontmatter.body
 
-    # Configure search paths (same as complete)
-    search_paths = [
-        prompt_file.parent,
-        prompt_file.parent / "templates",
-        Path.cwd(),
-        Path.cwd() / "includes",
-        Path.cwd() / "templates",
-        Path.home() / ".struckdown" / "includes",
-    ]
-    search_paths = [p for p in search_paths if p.exists() and p.is_dir()]
-
-    if not search_paths:
-        search_paths = [prompt_file.parent]  # At minimum, template directory
+    search_paths = _template_search_paths(prompt_file)
 
     # First resolve <include src="..."/> tags (compile-time struckdown includes)
     template_text = resolve_includes(template_text, prompt_file.parent, search_paths)
@@ -235,10 +238,12 @@ async def _run_chat_incremental(
     stream: bool = True,
     strict_params: bool = False,
     image_options: Optional[dict] = None,
+    all_slots: bool = False,
 ) -> "StruckdownResult":
     """Process prompt incrementally, printing results as slots complete.
 
-    When stream=True, free-text slots are streamed word-by-word to the console.
+    When stream=True, free-text slots are streamed word-by-word to the console. Only the
+    template's outputs are printed, unless ``all_slots``.
 
     Verbosity levels:
 
@@ -256,6 +261,7 @@ async def _run_chat_incremental(
     final_result = None
     slot_count = 0
     streaming_slot = None  # track which slot is currently streaming
+    hidden = set()  # slots that aren't outputs, while they stream
 
     async for event in complete_incremental_async(
         multipart_prompt=prompt_str,
@@ -269,6 +275,14 @@ async def _run_chat_incremental(
         strict_params=strict_params,
         **(image_options or {}),
     ):
+        if isinstance(event, (SlotStreamStart, SlotCompleted)) and not _shown(event, all_slots):
+            hidden.add(event.slot_key)
+            slot_count += isinstance(event, SlotCompleted)
+            continue
+
+        if isinstance(event, TokenDelta) and event.slot_key in hidden:
+            continue
+
         if isinstance(event, SlotStreamStart):
             # start streaming a slot -- print the label prefix
             streaming_slot = event.slot_key
@@ -354,6 +368,18 @@ async def _run_chat_incremental(
     return final_result
 
 
+def _shown(event, all_slots: bool) -> bool:
+    """Whether to print a slot event: outputs always, the other slots with --all-slots."""
+    return all_slots or not event.excluded
+
+
+def _slot_outputs(result, all_slots: bool) -> dict:
+    """The template's outputs, or with --all-slots every slot's output."""
+    if all_slots:
+        return {key: slot.output for key, slot in result.results.items()}
+    return dict(result.outputs)
+
+
 DEFAULT_HISTORY_FILE = Path(".struckdown-chat-history")
 
 
@@ -384,6 +410,7 @@ async def _run_chat_interactive(
     show_context: bool,
     history_file: Optional[Path],
     image_options: Optional[dict] = None,
+    all_slots: bool = False,
 ) -> None:
     """Run chat in interactive REPL mode with continuous conversation.
 
@@ -429,8 +456,8 @@ async def _run_chat_interactive(
                 if isinstance(event, SlotCompleted):
                     seg_result = event.result
 
-                    # Skip history slot in output
-                    if event.slot_key == "history":
+                    # Skip history slot in output, and slots that aren't outputs
+                    if event.slot_key == "history" or not _shown(event, all_slots):
                         continue
 
                     # Get messages from completion if available
@@ -587,6 +614,12 @@ def chat(
         "--interactive",
         "-i",
         help="Run in interactive mode with continuous conversation",
+    ),
+    all_slots: bool = typer.Option(
+        False,
+        "--all-slots",
+        help="Print every slot, not only the template's outputs (its frontmatter's "
+        "returns / excludes)",
     ),
     data_file: Optional[str] = typer.Option(
         None,
@@ -866,6 +899,7 @@ def chat(
                 show_context,
                 history_file,
                 image_options,
+                all_slots,
             )
             return  # Exit after interactive session
         else:
@@ -885,6 +919,7 @@ def chat(
                     stream=not no_stream,
                     strict_params=strict_params,
                     image_options=image_options,
+                    all_slots=all_slots,
                 )
             )
     except TemplateError as e:
@@ -931,7 +966,7 @@ def chat(
 
     # write JSON output if requested
     if output_file:
-        output_data = dict(result.outputs)
+        output_data = _slot_outputs(result, all_slots)
         with open(output_file, "w", encoding="utf-8") as f:
             json.dump(output_data, f, indent=2, default=str)
         typer.echo(f"Wrote {output_file}", err=True)
@@ -1002,7 +1037,9 @@ def _plain(value):
     return value
 
 
-def _merge_result_with_input(item: dict, result, keep_inputs: bool) -> dict:
+def _merge_result_with_input(
+    item: dict, result, keep_inputs: bool, all_slots: bool = False
+) -> dict:
     """
     Merge input data with completion results, handling column name clashes.
 
@@ -1012,9 +1049,12 @@ def _merge_result_with_input(item: dict, result, keep_inputs: bool) -> dict:
 
     Also stores _completion_slots metadata listing the actual column names
     where completions were stored (after any renaming).
+
+    Only the template's outputs become columns, unless ``all_slots``.
     """
+    outputs = _slot_outputs(result, all_slots)
     # Get completion keys
-    completion_keys = set(result.results.keys())
+    completion_keys = set(outputs)
 
     # Get input keys (excluding internal metadata)
     input_keys = {k for k in item.keys() if not k.startswith("_")}
@@ -1042,13 +1082,13 @@ def _merge_result_with_input(item: dict, result, keep_inputs: bool) -> dict:
             output_item["filename"] = item["filename"]
 
     # Add completion results
-    for key, segment_result in result.results.items():
+    for key, output in outputs.items():
         if key in clashing_keys:
             actual_key = f"{key}.predicted"
-            output_item[actual_key] = segment_result.output
+            output_item[actual_key] = output
             completion_slots.append(actual_key)
         else:
-            output_item[key] = segment_result.output
+            output_item[key] = output
             completion_slots.append(key)
 
     # Store completion slots as metadata
@@ -1081,6 +1121,7 @@ async def batch_async(
     classification_errors: Optional[int] = None,
     min_n_compare: int = 1,
     estimation_info: Optional[dict] = None,
+    all_slots: bool = False,
 ):
     """
     Async implementation of batch processing with concurrent execution.
@@ -1096,7 +1137,7 @@ async def batch_async(
     cost_lock = anyio.Lock()
 
     # Count slots in prompt to estimate total completions
-    slots = find_slots_with_positions(prompt)
+    slots = find_slots_with_positions(split_frontmatter(prompt).body)
     num_slots = max(1, len(slots))  # At least 1 to avoid division issues
     num_files = len(input_data)
     estimated_completions = num_files * num_slots
@@ -1169,7 +1210,7 @@ async def batch_async(
 
                                 # Merge input data with extracted results
                                 output_item = _merge_result_with_input(
-                                    item, result, keep_inputs
+                                    item, result, keep_inputs, all_slots
                                 )
                                 results[index] = output_item
 
@@ -1228,7 +1269,7 @@ async def batch_async(
 
                             # Merge input data with extracted results
                             output_item = _merge_result_with_input(
-                                item, result, keep_inputs
+                                item, result, keep_inputs, all_slots
                             )
                             results[index] = output_item
 
@@ -1437,6 +1478,12 @@ def batch(
         "-k",
         "--keep-inputs",
         help="Include input fields (input, content, source, filename, basename) in output",
+    ),
+    all_slots: bool = typer.Option(
+        False,
+        "--all-slots",
+        help="Write every slot as a column, not only the template's outputs (its "
+        "frontmatter's returns / excludes)",
     ),
     template: Optional[Path] = typer.Option(
         None,
@@ -1782,6 +1829,7 @@ def batch(
         classification_errors,
         min_n_compare,
         estimation_info,
+        all_slots,
     )
 
 
@@ -2056,19 +2104,131 @@ def explain(
         print(text_content)
 
 
-@app.command(name="check", hidden=True)
-def check_alias(
-    prompt_file: Path = typer.Argument(..., help="Path to .sd prompt file"),
-    output: Optional[Path] = typer.Option(
-        None,
-        "-o",
-        "--output",
-        help="Output file (.html for HTML format, otherwise plain text)",
-    ),
+@app.command()
+def check(
+    prompt_file: Path = typer.Argument(..., help="Path to .sd template file"),
 ):
-    """Alias for 'explain' command (deprecated, use 'explain' instead)."""
-    # Just call explain with the same arguments
-    explain(prompt_file, output)
+    """Check a template without running it. Makes no model calls.
+
+    Reports errors in the syntax and the frontmatter with their line in the file (the
+    frontmatter is read strictly, as a host should on save). Then prints the frontmatter keys
+    struckdown reads and those it passes through, each slot's options, the context defaults
+    and where each came from, and the inputs the caller must pass.
+
+    Examples:
+
+        sd check prompt.sd
+    """
+    # check reports near misses itself, once, with their lines
+    frontmatter_log = logging.getLogger("struckdown.frontmatter")
+    level = frontmatter_log.level
+    frontmatter_log.setLevel(logging.ERROR)
+    try:
+        _check(prompt_file)
+    finally:
+        frontmatter_log.setLevel(level)
+
+
+def _check(prompt_file: Path) -> None:
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+    from lark.exceptions import UnexpectedInput
+
+    from .frontmatter import (context_of, frontmatter_problems, key_lines,
+                              near_misses, output_keys, passed_through,
+                              read_keys, setting_defaults_for,
+                              split_frontmatter, with_slot_defaults)
+    from .jinja_utils import extract_jinja_variables
+    from .llm import _merge_llm_config_defaults
+    from .parsing import (INCLUDE_PATTERN, extract_slot_variable_refs,
+                          find_slots_with_positions, get_completion_type,
+                          mask_slot_jinja, parse_syntax,
+                          resolve_includes_with_context)
+
+    def fail(message) -> None:
+        typer.echo(f"✗ {message}", err=True)
+        raise typer.Exit(1)
+
+    if not prompt_file.exists():
+        fail(f"{prompt_file} not found")
+    text = prompt_file.read_text(encoding="utf-8")
+
+    try:
+        frontmatter = split_frontmatter(text, strict=True)
+        # errors in the file's own text, at lines of the file (an include tag is checked
+        # below, with the included text)
+        parse_syntax(INCLUDE_PATTERN.sub("", text))
+        own = context_of(frontmatter.meta, str(prompt_file))
+        resolved, from_includes = resolve_includes_with_context(
+            frontmatter.body,
+            prompt_file.parent,
+            _template_search_paths(prompt_file),
+            frozenset(own),
+        )
+        sections = parse_syntax(resolved)
+    except (ValueError, UnexpectedInput, FileNotFoundError) as error:
+        fail(error)
+
+    meta = frontmatter.meta
+    context_defaults = {**from_includes, **own}
+    slot_names = list(dict.fromkeys(key for key, *_ in find_slots_with_positions(resolved)))
+    lines = key_lines(text)
+
+    def at(key: str) -> str:
+        return f"line {lines[key]}: " if key in lines else ""
+
+    problems = frontmatter_problems(meta, slot_names, context_defaults)
+    for key, message in problems:
+        typer.echo(f"✗ {at(key)}{message}", err=True)
+    if problems:
+        raise typer.Exit(1)
+
+    typer.echo(f"✓ {prompt_file}: no errors")
+    if meta:
+        typer.echo(f"\nFrontmatter (lines 1-{frontmatter.body_line_offset})")
+        typer.echo(f"  read by struckdown: {', '.join(read_keys(meta)) or '(none)'}")
+        typer.echo(f"  passed through:     {', '.join(map(str, passed_through(meta))) or '(none)'}")
+        for key, known in near_misses(meta).items():
+            typer.echo(f"  ! {at(key)}`{key}` isn't a key struckdown reads: did you mean `{known}`?")
+    else:
+        typer.echo("\nNo frontmatter")
+
+    outputs = output_keys(meta, slot_names) if meta else None
+    body = frontmatter.body
+    top_lines = {
+        key: frontmatter.body_line_offset + body.count("\n", 0, start) + 1
+        for key, start, *_ in reversed(find_slots_with_positions(body))
+    }
+
+    def options(part) -> dict:
+        if part.is_function:
+            return {}
+        filled = with_slot_defaults(meta, part) if meta else part
+        settings = setting_defaults_for(meta, part) if meta else {}
+        return _merge_llm_config_defaults({**settings, **filled.llm_kwargs}, part.return_type)
+
+    typer.echo("\nSlots, with their options (a caller's extra_kwargs would go over the "
+               "frontmatter's)")
+    for seg in sections:
+        for key, part in seg.items():
+            where = f"line {top_lines[key]}" if key in top_lines else "included"
+            shown = ", ".join(f"{k}={v}" for k, v in options(part).items()) or "-"
+            role = "" if outputs is None or key in outputs else "  (not an output)"
+            typer.echo(f"  {where:>9}  {key}  [{get_completion_type(part)}]  {shown}{role}")
+
+    if context_defaults:
+        typer.echo("\nContext defaults")
+        for name, default in context_defaults.items():
+            typer.echo(f"  {name} = {default.value!r}  (from {default.source})")
+
+    masked, _ = mask_slot_jinja(resolved)
+    used = (extract_jinja_variables(masked) | extract_slot_variable_refs(resolved)) - set(
+        ImmutableSandboxedEnvironment().globals
+    )
+    required = sorted(used - set(context_defaults) - set(slot_names))
+    typer.echo(f"\nRequired inputs: {', '.join(required) or '(none)'}")
+    for name in context_defaults:
+        if name not in used:
+            typer.echo(f"  ! context default `{name}` isn't used by the template")
 
 
 @app.command()
@@ -2186,6 +2346,26 @@ def preview(
         console.print(f"[dim]{temp_path}[/dim]")
 
 
+def _warn_lost_context_defaults(prompt_file: Path) -> None:
+    """Warn when included files set context defaults that a flattened copy would lose."""
+    from .frontmatter import context_of
+    from .parsing import resolve_includes_with_context
+
+    frontmatter = split_frontmatter(prompt_file.read_text(encoding="utf-8"))
+    own = context_of(frontmatter.meta, str(prompt_file))
+    _, from_includes = resolve_includes_with_context(
+        frontmatter.body, prompt_file.parent, _template_search_paths(prompt_file), frozenset(own)
+    )
+    lost = {name: d for name, d in from_includes.items() if name not in own}
+    if lost:
+        listed = ", ".join(f"{name} (from {d.source})" for name, d in lost.items())
+        typer.echo(
+            f"Warning: included files set context defaults that the flattened template "
+            f"doesn't carry: {listed}. Add them to its frontmatter's `context`.",
+            err=True,
+        )
+
+
 @app.command()
 def flat(
     prompt_file: Path = typer.Argument(..., help="Path to .sd prompt file"),
@@ -2213,6 +2393,7 @@ def flat(
     # Resolve includes
     try:
         flattened = _resolve_template_includes(prompt_file)
+        _warn_lost_context_defaults(prompt_file)
 
         if output:
             output.write_text(flattened)

@@ -426,3 +426,51 @@ def merge_sibling_defaults(
                     f"includes them."
                 )
     return merged
+
+
+# --- for sd check --------------------------------------------------------------------------
+
+
+def key_lines(text: str) -> dict[str, int]:
+    """The file line of each top-level frontmatter key. The block must be valid."""
+    frontmatter = split_frontmatter(text, strict=True)
+    if not frontmatter.body_line_offset:
+        return {}
+    lines = text.removeprefix(BOM).split("\n")[1 : frontmatter.body_line_offset - 1]
+    node = yaml.compose("\n".join(line.removesuffix("\r") for line in lines), FrontmatterLoader)
+    return {key.value: key.start_mark.line + 2 for key, _ in node.value} if node else {}
+
+
+def _problem(key: str, check) -> list[tuple[str, str]]:
+    try:
+        check()
+    except TemplateSyntaxError as error:
+        return [(key, str(error))]
+    return []
+
+
+def frontmatter_problems(
+    meta: dict, slot_names, context_defaults: dict[str, ContextDefault]
+) -> list[tuple[str, str]]:
+    """Every problem with ``meta``, as ``(key, message)``, rather than only the first.
+
+    ``context_defaults`` are the effective defaults, from the template and its includes.
+    """
+    both = all(k in meta for k in OUTPUT_KEYS)
+    return [
+        *([("excludes", "Frontmatter: give `returns` or `excludes`, not both")] if both else []),
+        *(
+            problem
+            for key in (*OUTPUT_KEYS, *DEFAULT_KEYS)
+            if key in meta
+            for problem in _problem(
+                key,
+                lambda key=key: (
+                    validate_outputs_meta({key: meta[key]}, slot_names)
+                    if key in OUTPUT_KEYS
+                    else validate_defaults_meta({key: meta[key]})
+                ),
+            )
+        ),
+        *_problem("context", lambda: check_context_against_slots(context_defaults, slot_names)),
+    ]

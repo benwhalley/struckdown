@@ -1688,6 +1688,10 @@ def resolve_includes(
     return resolve_includes_with_context(template_text, base_path, search_paths)[0]
 
 
+# <include src="path"/> or <include src='path'/>
+INCLUDE_PATTERN = re.compile(r'<include\s+src=["\']([^"\']+)["\']\s*/>')
+
+
 def resolve_includes_with_context(
     template_text: str,
     base_path: Path | None = None,
@@ -1710,8 +1714,6 @@ def resolve_includes_with_context(
     if base_path and base_path not in search_paths:
         search_paths = [base_path] + search_paths
 
-    # Pattern to match <include src="path"/> or <include src='path'/>
-    include_pattern = re.compile(r'<include\s+src=["\']([^"\']+)["\']\s*/>')
 
     # each included file's effective defaults, in order of inclusion
     found: list = []
@@ -1745,7 +1747,7 @@ def resolve_includes_with_context(
             + "\n  ".join(searched)
         )
 
-    text = include_pattern.sub(resolve_single_include, template_text)
+    text = INCLUDE_PATTERN.sub(resolve_single_include, template_text)
     return text, merge_sibling_defaults(found, overridden)
 
 
