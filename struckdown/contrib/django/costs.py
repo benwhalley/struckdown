@@ -32,6 +32,11 @@ def _window(days: int):
     return calls
 
 
+#: most expensive first. A row with no cost (every call failed or was unpriced)
+#: goes last: Postgres would otherwise sort its NULL first, above real spend.
+_BY_COST = (F("cost_total").desc(nulls_last=True), "-calls")
+
+
 def _totals():
     return dict(
         calls=Count("id"),
@@ -77,7 +82,7 @@ def by_feature(days: int) -> list[dict]:
         .annotate(feature=Case(When(root_name="", then=Value(UNATTRIBUTED)), default=F("root_name")))
         .values("feature")
         .annotate(**_totals())
-        .order_by("-cost_total", "-calls")
+        .order_by(*_BY_COST)
     )
     return [_finish(dict(r)) for r in rows]
 
@@ -87,7 +92,7 @@ def by_model(days: int) -> list[dict]:
         _window(days)
         .values("model_name", "provider", "kind")
         .annotate(**_totals())
-        .order_by("-cost_total", "-calls")
+        .order_by(*_BY_COST)
     )
     return [_finish(dict(r)) for r in rows]
 

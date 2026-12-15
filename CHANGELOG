@@ -1,6 +1,14 @@
 
 # Changelog
 
+### 0.22.1
+
+**Fixed**
+- The LLM costs page's By model and By feature tables, and `costs.by_model()`
+  / `costs.by_feature()`, list the most expensive first on Postgres too. A row
+  with no cost (every call failed, or none could be priced) sorted first there,
+  above real spend; it now goes last, as it already did on SQLite.
+
 ### 0.22.0
 
 **Added**

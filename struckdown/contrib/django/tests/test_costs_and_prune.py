@@ -186,3 +186,16 @@ class TestPrune:
         assert tuple(b - a for b, a in zip(before, after)) == (3, 3, 2)
         assert real.getvalue().replace("Deleted", "Would delete") == dry.getvalue()
         assert set(LLMSpan.objects.values_list("name", flat=True)) == {"mixed", "young"}
+
+
+def test_rows_with_no_cost_sort_after_real_spend():
+    """A model whose calls all failed has no cost: it goes below the models
+    that cost something, not above them as a NULL would on Postgres."""
+    _call("ask", 0.01, model_name="cheap")
+    _call("ask", 0.50, model_name="dear")
+    ledger.write_record(UsageRecord(kind="chat", model_name="broken", ok=False))
+    ledger.write_record(UsageRecord(kind="chat", model_name="broken", ok=False))
+    assert [r["model_name"] for r in costs.by_model(30)] == ["dear", "cheap", "broken"]
+    by_model = costs._window(30).values("model_name").annotate(**costs._totals())
+    sql = str(by_model.order_by(*costs._BY_COST).query)
+    assert "NULLS LAST" in sql
