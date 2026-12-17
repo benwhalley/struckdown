@@ -1,6 +1,20 @@
 
 # Changelog
 
+### 0.23.0
+
+**Changed**
+- Importing struckdown no longer loads the LLM stack. The API's code moved
+  from `struckdown/__init__.py` to `struckdown/_api.py`, which loads on first
+  use of any name from it (`struckdown.complete`, `from struckdown import
+  LLM`, ...). Importing the package or one of its submodules alone (the
+  ledger, the Django app, `struckdown.contrib.django.spans`) no longer imports
+  pydantic_ai and openai: about a second off the start of a Django project
+  that installs the app. The public API is unchanged, and patching
+  `struckdown.complete` and the other public names works as before. Code that
+  patched a private name for complete()'s own use
+  (`struckdown._complete_single_async`) patches it on `struckdown._api`.
+
 ### 0.22.1
 
 **Fixed**

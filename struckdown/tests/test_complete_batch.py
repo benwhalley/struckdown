@@ -276,7 +276,7 @@ def test_kwargs_forwarded_to_internal_processor():
         return r
 
     async def run():
-        with patch("struckdown._complete_single_async", side_effect=spy_complete_async):
+        with patch("struckdown._api._complete_single_async", side_effect=spy_complete_async):
             return await complete_batch_async(
                 "hello [[reply]]",
                 [{"name": "test"}],
